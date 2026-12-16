@@ -1,0 +1,38 @@
+# Builds the mod on every push to main. When the version in gradle.properties has no release yet,
+# publishes a GitHub release with the jar. Installed copies of the mod pick that up as an update.
+name: release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: gradle/actions/wrapper-validation@v6
+      - uses: actions/setup-java@v5
+        with:
+          java-version: '25'
+          distribution: 'microsoft'
+      - name: build and test
+        run: chmod +x ./gradlew && ./gradlew build
+      - name: publish release if this version is new
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(grep '^version=' gradle.properties | cut -d= -f2)
+          TAG="v$VERSION"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists, nothing to publish."
+            exit 0
+          fi
+          # Notes: the CHANGELOG.md section for this version.
+          awk -v v="$VERSION" '$0=="## "v {f=1; next} /^## / {f=0} f' CHANGELOG.md > notes.md
+          [ -s notes.md ] || git log -1 --format=%B > notes.md
+          gh release create "$TAG" "build/libs/skyblock-flipper-$VERSION.jar" \
+            --title "SkyBlock Flipper $VERSION" --notes-file notes.md --target "$GITHUB_SHA"

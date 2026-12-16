@@ -9,9 +9,12 @@ import com.sbflipper.core.CraftFinder;
 import com.sbflipper.core.FlipFinder;
 import com.sbflipper.core.Market;
 import com.sbflipper.core.Settings;
+import com.sbflipper.core.Updater;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+import net.fabricmc.loader.api.ModContainer;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
@@ -37,13 +40,30 @@ import static net.fabricmc.fabric.api.client.command.v2.ClientCommands.literal;
 public class SbFlipperClient implements ClientModInitializer {
 	private Market market;
 	private Settings settings;
+	private Updater updater;
+	private boolean checkedForUpdate;
 
 	@Override
 	public void onInitializeClient() {
 		Path config = FabricLoader.getInstance().getConfigDir();
 		settings = Settings.load(config.resolve("sbflipper.json"));
 		market = new Market(config.resolve("sbflipper"));
+
+		ModContainer mod = FabricLoader.getInstance().getModContainer("sbflipper").orElseThrow();
+		String version = mod.getMetadata().getVersion().getFriendlyString();
+		Path jar = mod.getOrigin().getKind() == net.fabricmc.loader.api.metadata.ModOrigin.Kind.PATH
+				? mod.getOrigin().getPaths().stream().filter(p -> p.toString().endsWith(".jar")).findFirst().orElse(null)
+				: null;
+		updater = new Updater(version, jar, config.resolve("sbflipper").resolve("update"));
+		updater.cleanup();
+
 		ClientCommandRegistrationCallback.EVENT.register((dispatcher, context) -> register(dispatcher));
+		// Look for a new version once per game session, the first time you join a world or server.
+		ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
+			if (checkedForUpdate || !settings.checkForUpdates) return;
+			checkedForUpdate = true;
+			checkForUpdate(false);
+		});
 	}
 
 	private void register(CommandDispatcher<FabricClientCommandSource> d) {
@@ -70,6 +90,14 @@ public class SbFlipperClient implements ClientModInitializer {
 						.executes(c -> showSettings(c))
 						.then(argument("coins", StringArgumentType.word())
 								.executes(c -> setCoins(c, "minprofit"))))
+				.then(literal("update").executes(c -> {
+					installUpdate();
+					return 1;
+				}))
+				.then(literal("version").executes(c -> {
+					checkForUpdate(true);
+					return 1;
+				}))
 				.then(literal("refresh").executes(c -> {
 					market.clear();
 					c.getSource().sendFeedback(prefix().append("Cleared cached prices and recipes."));
@@ -86,6 +114,8 @@ public class SbFlipperClient implements ClientModInitializer {
 		s.sendFeedback(line("/sbflip budget <coins>", "most you want to spend, e.g. 5m (0 = no limit)"));
 		s.sendFeedback(line("/sbflip minprofit <coins>", "smallest AH flip profit to show, e.g. 200k"));
 		s.sendFeedback(line("/sbflip refresh", "re-download prices and recipes"));
+		s.sendFeedback(line("/sbflip version", "your version, and check for updates"));
+		s.sendFeedback(line("/sbflip update", "download the newest version (applies on restart)"));
 		return 1;
 	}
 
@@ -207,6 +237,74 @@ public class SbFlipperClient implements ClientModInitializer {
 		c.getSource().sendFeedback(prefix().append("Budget: " + (settings.flipBudget <= 0 ? "no limit" : Coins.format(settings.flipBudget))
 				+ ", AH min profit: " + Coins.format(settings.flipMinProfit)));
 		return 1;
+	}
+
+	// --- updates ---
+
+	private void checkForUpdate(boolean verbose) {
+		CompletableFuture.supplyAsync(() -> {
+			try {
+				return updater.latest();
+			} catch (Exception e) {
+				throw new RuntimeException("Couldn't check for updates: " + e.getMessage(), e);
+			}
+		}).whenComplete((release, err) -> {
+			if (err != null) {
+				if (verbose) fail(err);
+				return;
+			}
+			if (updater.isNewer(release)) {
+				MutableComponent msg = prefix()
+						.append(Component.literal("Version " + release.version() + " is out (you have "
+								+ updater.currentVersion() + "). ").withStyle(ChatFormatting.WHITE))
+						.append(Component.literal("[Click to update]").withStyle(s -> s
+								.withColor(ChatFormatting.GREEN).withBold(true)
+								.withClickEvent(new ClickEvent.RunCommand("/sbflip update"))
+								.withHoverEvent(new HoverEvent.ShowText(Component.literal(
+										"What's new:\n" + shorten(release.notes()) + "\n\nClick to download. It installs when you restart the game.")))));
+				say(msg);
+			} else if (verbose) {
+				say(prefix().append("You have version " + updater.currentVersion() + ", the newest one."));
+			}
+		});
+	}
+
+	private void installUpdate() {
+		if (updater.hasPendingUpdate()) {
+			say(prefix().append("The update is already downloaded. Restart the game to finish.").withStyle(ChatFormatting.GREEN));
+			return;
+		}
+		say(prefix().append("Downloading the update...").withStyle(ChatFormatting.GRAY));
+		CompletableFuture.supplyAsync(() -> {
+			try {
+				Updater.Release r = updater.latest();
+				if (!updater.isNewer(r)) return null;
+				if (!updater.canSelfInstall()) return r;
+				updater.download(r);
+				return r;
+			} catch (Exception e) {
+				throw new RuntimeException("Update failed: " + e.getMessage(), e);
+			}
+		}).whenComplete((r, err) -> {
+			if (err != null) {
+				fail(err);
+			} else if (r == null) {
+				say(prefix().append("You already have the newest version (" + updater.currentVersion() + ")."));
+			} else if (!updater.hasPendingUpdate()) {
+				say(prefix().append(Component.literal("Couldn't find the installed mod file, so download " + r.version()
+						+ " yourself: ").append(Component.literal("[open download page]").withStyle(s -> s
+						.withColor(ChatFormatting.AQUA).withClickEvent(new ClickEvent.OpenUrl(java.net.URI.create(r.pageUrl())))))));
+			} else {
+				say(prefix().append(Component.literal("Version " + r.version()
+						+ " downloaded. Close and reopen the game to finish updating.").withStyle(ChatFormatting.GREEN)));
+			}
+		});
+	}
+
+	private static String shorten(String notes) {
+		String n = notes == null ? "" : notes.strip();
+		if (n.isEmpty()) return "(no notes)";
+		return n.length() > 400 ? n.substring(0, 400) + "..." : n;
 	}
 
 	// --- chat helpers ---

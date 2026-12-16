@@ -19,6 +19,8 @@ public final class Settings {
 	public double craftMinProfit = 10_000;
 	/** How many lines each command prints. */
 	public int resultCount = 10;
+	/** Tell me in chat when a new version is out. */
+	public boolean checkForUpdates = true;
 
 	private transient Path file;
 

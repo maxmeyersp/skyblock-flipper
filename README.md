@@ -18,11 +18,27 @@ the safe side.
 
 ## Install it in Lunar Client
 
-1. Download `skyblock-flipper-0.1.0.jar`.
+1. Download the newest `skyblock-flipper-<version>.jar` from the
+   [Releases page](https://github.com/maxmeyersp/skyblock-flipper/releases/latest).
 2. Open the Lunar Client launcher. Pick version **26.2** (version selector on the left).
 3. Open the **Mods** tab of that version's settings and drag the `.jar` file into the window.
    Lunar already includes Fabric API, so you don't need to add it.
 4. Launch, join Hypixel, and type `/sbflip`.
+
+## Updates
+
+You only install the mod by hand once. After that, when a new version is out, the mod tells you in chat the first time
+you join a server. Click **[Click to update]** (or type `/sbflip update`), then close and reopen the game.
+The new jar replaces the old one in your mods folder once the game has closed.
+
+If that ever fails (for example if Lunar moved the file), `/sbflip update` gives you a link to download it by hand.
+To turn the chat notice off, set `"checkForUpdates": false` in `config/sbflipper.json`.
+
+### Publishing a new version (for developers)
+
+1. Raise `version` in `gradle.properties`.
+2. Add a `## <version>` section to `CHANGELOG.md`. This text is shown in-game.
+3. Push to `main`. The `release` GitHub Action builds, tests and publishes the release.
 
 ## Commands
 
@@ -34,6 +50,8 @@ the safe side.
 | `/sbflip budget 5m` | Most you want to spend (applies to flips and crafts). `0` means no limit. |
 | `/sbflip minprofit 200k` | Smallest flip profit to show. |
 | `/sbflip refresh` | Throw away cached prices and recipes. |
+| `/sbflip version` | Show your version and check for a newer one. |
+| `/sbflip update` | Download the newest version; it installs when you restart. |
 
 Settings are saved in `.minecraft/config/sbflipper.json`.
 
