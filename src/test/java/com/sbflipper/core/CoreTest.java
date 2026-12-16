@@ -1,0 +1,116 @@
+package com.sbflipper.core;
+
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class CoreTest {
+	// Real item_bytes captured from the Hypixel auctions API.
+	static final String PET_BYTES = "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";
+	static final String PLAIN_BYTES = "H4sIAAAAAAAA/01Uy46jRhStnplkunszUZQoys6RJivLMRiDYaRZYAw2NrZpY2zDplVA8TCPsqEwj10+ID+RTW+yzBf0h0VhokjJqm6dc+uee1VV5xGAB3AXPQIA7h7Bo4vTC85QRop78EMaZcjNoU8+EYwTEl2eC9IkCHwfNpeoRslzETdOgt34Uw5zBN6AN5F399sd+ErCZUa6cm8JDN6Ch0XkISWBQdGJ/NWJGHGZJNsqQ/k9eKN64OPYE1hacITBxGPoASNAfsALDDvgGddh6JGDOEe4A9/8K6vjS5lAgrwvDes5vqCcRKh4APcE1aTMUfHPNPfgwYiCDH5B3vwRN5dgZShrFFAJqaQC6t7STSJ1HB8Oi4BTY4JGFxyd1/HtKcbs6jBkMzGtKbJvZ1m8dK4rpW5llirwaa6TJj/ubzeW36XjZnUe07SzPOXxUJuNzqYjjVasU0+rXbI5TDczgs8TUiopH2V9mRk+Mfyqsc3ZnGaVurC0ubV2zIku2NN4nplRURvYhdHJmNmY351nsm/bhVjl/SZAUqi0UsP3z7nrrUOZmV8vZalXYc1FY7rF2+XNmugBdxgLuS/5phZQ8MaZ8nVqbg0n5yXKaCmjdMkMz7lNeJidbIoMvZuOzMJx1hU9N9hoaG4z3tvXqZ5oluppflUo5RYbjCatZirbP7smYqPwjI/SobiYtfrkMjgPTrLOqAtVqdQDs3ZQSMkePxTsEb02bx5E5UHWNyP0dB2N96PgsI6dwBJ1vpw33gaub6myG07qp/GQuW6NXCDq0my8M0ZeHJlYVkOR0sc6XEq7iXtiXYu7JZzV8ggeU6Y6zhfK7mCox1pLFjV/vfWJs+XT0iYjNK+luSLqYXdvon4s4FE+pssRDphxVTRw0e4zQ6I3Codol5ttluIxJwuLrXe5asWyu9iKmnPGBaXY5ZWv+JO+m9X2dczrE5j6w1Zk2dZoYyjFcHwLp3654Ry0aIwynmYXah9v24V2Y5o+4gwqpJ5ubbZC5JIfaajNfYVyFP5kr/Its8FNem7Zi89WvHtU+c/34KsDTEoE/kTNkrJPIeWdlonbqFy33xtUslXPl4maHRpHUjk17fiFyGmN8L9clsAjm1jMMrSzp9JJD5TG7BK02NFuat6sfRhtzuvaOq+pzVwdWW2SrI9qbbVKsmld1p65XWyy9tyiO76198vEatXK3lutNZKpLmbXo6eRPTPZ7V6k7bNIbaSl4J+oz93fewTvvai4JLB5AO80nKP7DnwPfnx9mYiui4oC501PxxXKP/VeX7g+39H9jlSizOsZIcy9oufnOO35URFGWdAlQZqifu7WSdqVAw9dgH2Csl+6kx3KH3EeF70qjBLUi7LefypTGPwEvnt9EV5fkp24k3uiJMmGsd1Z9+DdBqYIfNuRGswD1FM6td4UV0k3wAe5JjkUCckjpySos8PO3MAHTdzN5WdFNRbP0+1R62qUZYd/dLiJwLGCM/Bpjh+MBaFzMIaBg7HPdc/fd7mJQ70DDyRKUUFgeun86fdfB1sVdK759QymMEDgLQB/A7DqmpqOBQAA";
+
+	@Test
+	void readsPetFromAuctionNbt() throws Exception {
+		ItemKeys.AuctionItem item = ItemKeys.fromAuctionNbt(Nbt.readBase64Gzip(PET_BYTES));
+		assertNotNull(item);
+		assertTrue(item.priceKey().startsWith("PET_"), item.priceKey());
+		assertTrue(item.priceKey().matches("PET_[A-Z_]+_(COMMON|UNCOMMON|RARE|EPIC|LEGENDARY|MYTHIC)"), item.priceKey());
+	}
+
+	@Test
+	void readsPlainItemFromAuctionNbt() throws Exception {
+		ItemKeys.AuctionItem item = ItemKeys.fromAuctionNbt(Nbt.readBase64Gzip(PLAIN_BYTES));
+		assertNotNull(item);
+		assertEquals(1, item.count());
+		assertTrue(item.priceKey().matches("[A-Z0-9_]+"), item.priceKey());
+	}
+
+	@Test
+	void neuIdsMapToPriceKeys() {
+		assertEquals("PET_AMMONITE_LEGENDARY", ItemKeys.fromNeuId("AMMONITE;4", true, false));
+		assertEquals("ENCHANTMENT_AIMING_2", ItemKeys.fromNeuId("AIMING;2", false, true));
+		assertEquals("MUSIC_RUNE_3", ItemKeys.fromNeuId("MUSIC_RUNE;3", false, false));
+		assertEquals("ENCHANTED_COAL", ItemKeys.fromNeuId("ENCHANTED_COAL", false, false));
+	}
+
+	@Test
+	void coinsFormatAndParse() {
+		assertEquals("1.5M", Coins.format(1_500_000));
+		assertEquals("250k", Coins.format(250_000));
+		assertEquals("12.3k", Coins.format(12_345));
+		assertEquals(2_000_000, Coins.parse("2m"));
+		assertEquals(1_500_000_000, Coins.parse("1.5B"));
+		assertEquals(500_000, Coins.parse("500k"));
+		assertThrows(NumberFormatException.class, () -> Coins.parse("lots"));
+	}
+
+	@Test
+	void fees() {
+		assertEquals(5_000_000 - 50_000 - 50_000, Fees.netFromBin(5_000_000), 0.001);
+		assertEquals(500_000 - 5_000, Fees.netFromBin(500_000), 0.001);
+		// claim tax never takes you below 1M
+		assertEquals(1_005_000 - 10_050 - 5_000, Fees.netFromBin(1_005_000), 0.001);
+		assertEquals(200_000_000 - 5_000_000 - 2_000_000, Fees.netFromBin(200_000_000), 0.001);
+	}
+
+	@Test
+	void parsesNeuRecipesAndPricesACraft() {
+		JsonObject coal = JsonParser.parseString("""
+				{"internalname":"ENCHANTED_COAL","itemid":"minecraft:coal","displayname":"§aEnchanted Coal","nbttag":"{}",
+				 "crafttext":"Requires: Coal IV",
+				 "recipes":[{"type":"crafting","A1":"","A2":"COAL:32","A3":"","B1":"COAL:32","B2":"COAL:32","B3":"COAL:32",
+				             "C1":"","C2":"COAL:32","C3":"","count":1}]}""").getAsJsonObject();
+		JsonObject plate = JsonParser.parseString("""
+				{"internalname":"FORGED_THING","itemid":"minecraft:stone","displayname":"§9Forged Thing","nbttag":"{}",
+				 "recipes":[{"type":"forge","inputs":["ENCHANTED_COAL:2","SKYBLOCK_COIN:1000.0"],"count":1,"duration":3600}]}""")
+				.getAsJsonObject();
+		List<Recipe> recipes = NeuRepo.fromItems(Map.of("ENCHANTED_COAL", coal, "FORGED_THING", plate));
+		assertEquals(2, recipes.size());
+		Recipe craft = recipes.stream().filter(r -> !r.forge()).findFirst().orElseThrow();
+		assertEquals(160.0, craft.inputs().get("COAL"));
+		assertEquals("Enchanted Coal", craft.outputName());
+
+		Bazaar bz = new Bazaar(Map.of(
+				"COAL", new Bazaar.Product("COAL", 2, 1.8, 1_000_000, 1_000_000),
+				"ENCHANTED_COAL", new Bazaar.Product("ENCHANTED_COAL", 400, 380, 1_000_000, 1_000_000),
+				"FORGED_THING", new Bazaar.Product("FORGED_THING", 5000, 4000, 100_000, 100_000)));
+		CraftFinder.Filters f = new CraftFinder.Filters(0, Double.MAX_VALUE, 0, 1);
+
+		CraftFinder.Result r = CraftFinder.evaluate(craft, bz, null, f);
+		assertNotNull(r);
+		assertEquals(320, r.cost(), 0.001);
+		assertEquals(380 * 0.9875 - 320, r.profit(), 0.001);
+
+		Recipe forge = recipes.stream().filter(Recipe::forge).findFirst().orElseThrow();
+		CraftFinder.Result fr = CraftFinder.evaluate(forge, bz, null, f);
+		assertEquals(2 * 400 + 1000, fr.cost(), 0.001);
+		assertEquals(fr.profit(), fr.profitPerHour(), 0.001); // 1 hour forge
+	}
+
+	@Test
+	void findsFlipOnlyWhenCheaperThanNextListing() {
+		List<Auctions.Listing> ls = List.of(
+				listing("a", "HYPERION", 600_000_000),
+				listing("b", "HYPERION", 700_000_000),
+				listing("c", "HYPERION", 710_000_000),
+				listing("d", "HYPERION", 720_000_000),
+				listing("e", "HYPERION", 730_000_000),
+				listing("f", "DIRT", 10), listing("g", "DIRT", 1_000_000));
+		List<FlipFinder.Flip> flips = FlipFinder.find(new Auctions(ls), new FlipFinder.Filters(1_000_000, Double.MAX_VALUE, 5));
+		assertEquals(1, flips.size());
+		assertEquals("a", flips.get(0).listing().uuid());
+		assertEquals(700_000_000 * 0.965 - 600_000_000, flips.get(0).profit(), 0.001);
+
+		// budget filter
+		assertTrue(FlipFinder.find(new Auctions(ls), new FlipFinder.Filters(1, 100_000_000, 5)).isEmpty());
+	}
+
+	private static Auctions.Listing listing(String uuid, String key, double price) {
+		return new Auctions.Listing(uuid, key, "LEGENDARY", key, key, price, 1, price);
+	}
+}

@@ -1,0 +1,20 @@
+{
+	"schemaVersion": 1,
+	"id": "sbflipper",
+	"version": "${version}",
+	"name": "SkyBlock Flipper",
+	"description": "Shows the most profitable crafts and forge recipes from bazaar prices, and auction house BIN flips, for Hypixel SkyBlock. Information only: it never buys, bids or clicks for you.",
+	"authors": ["max"],
+	"license": "CC0-1.0",
+	"icon": "assets/sbflipper/icon.png",
+	"environment": "client",
+	"entrypoints": {
+		"client": ["com.sbflipper.client.SbFlipperClient"]
+	},
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": "~26.2",
+		"java": ">=25",
+		"fabric-api": "*"
+	}
+}
