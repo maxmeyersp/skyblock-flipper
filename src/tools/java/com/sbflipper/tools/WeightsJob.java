@@ -62,7 +62,7 @@ public final class WeightsJob {
 	 * only their newest sales are kept: there are no weights to fit, only what the item goes for.
 	 */
 	private static final long PLAIN_RECHECK = 2 * DAY;
-	private static final int PLAIN_KEEP = 60, PLAIN_MIN_SALES = 10;
+	private static final int PLAIN_KEEP = 60, PLAIN_MIN_SALES = 5;
 	private static final long RECHECK = 20 * HOUR;
 	/**
 	 * Goes up whenever ItemInfo reads something new off an item that changes its price.
@@ -469,7 +469,10 @@ public final class WeightsJob {
 				double[] sorted = prices.clone();
 				Arrays.sort(sorted);
 				double typical = sorted[sorted.length / 2];
-				Weights.Fit fit = Weights.fit(features, prices, ends, now, kind -> priors.prior(kind, typical));
+				// A plain item has no weights to fit: a handful of sales is enough to say what it goes for
+				// (French Bread sells five times a week, for less than half of what the listings ask).
+				Weights.Fit fit = plain ? new Weights.Fit(new Weights.Item(prices.length, typical, Map.of(), Map.of(), Map.of()), Map.of())
+						: Weights.fit(features, prices, ends, now, kind -> priors.prior(kind, typical));
 				if (fit != null) sink.accept(e.getKey(), new Weights.Fit(fit.item().withLevels(curve), fit.support()), features, prices, ends);
 			}
 		}
