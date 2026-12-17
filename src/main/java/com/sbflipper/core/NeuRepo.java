@@ -27,13 +27,25 @@ public final class NeuRepo {
 
 	private NeuRepo() {}
 
-	/** Reads every items/*.json file in the repo zip and returns the recipes found. */
-	public static List<Recipe> parseZip(InputStream zip) throws IOException {
+	/** What we take from the repo. */
+	public record Data(List<Recipe> recipes, Map<String, String> reforgeStones) {}
+
+	/** Reads every items/*.json file (recipes) and the reforge stone list from the repo zip. */
+	public static Data parseZip(InputStream zip) throws IOException {
 		Map<String, JsonObject> items = new HashMap<>();
+		Map<String, String> reforgeStones = new HashMap<>();
 		try (ZipInputStream in = new ZipInputStream(zip)) {
 			ZipEntry entry;
 			while ((entry = in.getNextEntry()) != null) {
 				String name = entry.getName();
+				if (!entry.isDirectory() && name.endsWith("/constants/reforgestones.json")) {
+					try {
+						JsonElement el = JsonParser.parseReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+						if (el.isJsonObject()) reforgeStones = StaticData.parseReforgeStones(el.getAsJsonObject());
+					} catch (RuntimeException ignored) {
+					}
+					continue;
+				}
 				if (entry.isDirectory() || !name.endsWith(".json") || !name.contains("/items/")) continue;
 				try {
 					JsonElement el = JsonParser.parseReader(new InputStreamReader(in, StandardCharsets.UTF_8));
@@ -46,7 +58,7 @@ public final class NeuRepo {
 				}
 			}
 		}
-		return fromItems(items);
+		return new Data(fromItems(items), reforgeStones);
 	}
 
 	/** Builds recipes from NEU item JSON objects keyed by NEU internal name. */
@@ -59,7 +71,7 @@ public final class NeuRepo {
 			boolean pet = nbt.contains("petInfo");
 			boolean book = str(o, "itemid").equals("minecraft:enchanted_book");
 			keyOf.put(e.getKey(), ItemKeys.fromNeuId(e.getKey(), pet, book));
-			nameOf.put(e.getKey(), stripColor(str(o, "displayname")));
+			nameOf.put(e.getKey(), stripColor(str(o, "displayname")).replace("[Lvl {LVL}] ", "").trim());
 		}
 
 		List<Recipe> out = new ArrayList<>();

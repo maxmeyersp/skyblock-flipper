@@ -16,18 +16,19 @@ class CoreTest {
 
 	@Test
 	void readsPetFromAuctionNbt() throws Exception {
-		ItemKeys.AuctionItem item = ItemKeys.fromAuctionNbt(Nbt.readBase64Gzip(PET_BYTES));
+		ItemInfo item = Auctions.fromApiNbt(Nbt.readBase64Gzip(PET_BYTES), "[Lvl 42] Some Pet");
 		assertNotNull(item);
-		assertTrue(item.priceKey().startsWith("PET_"), item.priceKey());
-		assertTrue(item.priceKey().matches("PET_[A-Z_]+_(COMMON|UNCOMMON|RARE|EPIC|LEGENDARY|MYTHIC)"), item.priceKey());
+		assertTrue(item.key().matches("PET_[A-Z_]+_(COMMON|UNCOMMON|RARE|EPIC|LEGENDARY|MYTHIC)"), item.key());
+		assertEquals(42, item.petLevel());
+		assertTrue(item.isPet());
 	}
 
 	@Test
 	void readsPlainItemFromAuctionNbt() throws Exception {
-		ItemKeys.AuctionItem item = ItemKeys.fromAuctionNbt(Nbt.readBase64Gzip(PLAIN_BYTES));
+		ItemInfo item = Auctions.fromApiNbt(Nbt.readBase64Gzip(PLAIN_BYTES), "Thing");
 		assertNotNull(item);
 		assertEquals(1, item.count());
-		assertTrue(item.priceKey().matches("[A-Z0-9_]+"), item.priceKey());
+		assertTrue(item.key().matches("[A-Z0-9_]+"), item.key());
 	}
 
 	@Test
@@ -92,25 +93,135 @@ class CoreTest {
 		assertEquals(fr.profit(), fr.profitPerHour(), 0.001); // 1 hour forge
 	}
 
-	@Test
-	void findsFlipOnlyWhenCheaperThanNextListing() {
-		List<Auctions.Listing> ls = List.of(
-				listing("a", "HYPERION", 600_000_000),
-				listing("b", "HYPERION", 700_000_000),
-				listing("c", "HYPERION", 710_000_000),
-				listing("d", "HYPERION", 720_000_000),
-				listing("e", "HYPERION", 730_000_000),
-				listing("f", "DIRT", 10), listing("g", "DIRT", 1_000_000));
-		List<FlipFinder.Flip> flips = FlipFinder.find(new Auctions(ls), new FlipFinder.Filters(1_000_000, Double.MAX_VALUE, 5));
-		assertEquals(1, flips.size());
-		assertEquals("a", flips.get(0).listing().uuid());
-		assertEquals(700_000_000 * 0.965 - 600_000_000, flips.get(0).profit(), 0.001);
+	// ---- valuation ----
 
-		// budget filter
-		assertTrue(FlipFinder.find(new Auctions(ls), new FlipFinder.Filters(1, 100_000_000, 5)).isEmpty());
+	private static ItemInfo plain(String key) {
+		return new ItemInfo(key, 1, 0, false, 0, "", List.of());
 	}
 
-	private static Auctions.Listing listing(String uuid, String key, double price) {
-		return new Auctions.Listing(uuid, key, "LEGENDARY", key, key, price, 1, price);
+	private static Auctions.Listing listing(String uuid, ItemInfo info, double price) {
+		return new Auctions.Listing(uuid, info.key(), "LEGENDARY", info, price, price / info.count(), 0);
+	}
+
+	private static Bazaar.Product bz(String id, double buy, double sell) {
+		return new Bazaar.Product(id, buy, sell, 1_000_000, 1_000_000);
+	}
+
+	private static PriceBook book(List<Auctions.Listing> listings) {
+		Bazaar bazaar = new Bazaar(Map.of(
+				"ENCHANTED_COAL", bz("ENCHANTED_COAL", 400, 380),
+				"RECOMBOBULATOR_3000", bz("RECOMBOBULATOR_3000", 6_000_000, 5_900_000),
+				"HOT_POTATO_BOOK", bz("HOT_POTATO_BOOK", 80_000, 75_000),
+				"FUMING_POTATO_BOOK", bz("FUMING_POTATO_BOOK", 1_000_000, 900_000),
+				"ENCHANTMENT_SHARPNESS_7", bz("ENCHANTMENT_SHARPNESS_7", 20_000_000, 19_000_000),
+				"ESSENCE_WITHER", bz("ESSENCE_WITHER", 2_000, 1_900),
+				"FIRST_MASTER_STAR", bz("FIRST_MASTER_STAR", 10_000_000, 9_000_000),
+				"DRAGON_CLAW", bz("DRAGON_CLAW", 3_000_000, 2_900_000),
+				"PERFECT_SAPPHIRE_GEM", bz("PERFECT_SAPPHIRE_GEM", 15_000_000, 14_000_000)));
+		List<StaticData.Cost> c = List.of(new StaticData.Cost("ESSENCE_WITHER", 100));
+		StaticData data = new StaticData(
+				Map.of("COBBLESTONE", 1.0, "ENCHANTED_COAL", 2000.0, "ROTTEN_FLESH", 2.0),
+				Map.of("HYPERION", List.of(c, c, c, c, c)),
+				Map.of("fabled", "DRAGON_CLAW"), List.of());
+		return new PriceBook(bazaar, new Auctions(listings), data);
+	}
+
+	@Test
+	void bazaarItemUsesBazaarSellPrice() {
+		PriceBook.Valuation v = book(List.of()).value(new ItemInfo("RECOMBOBULATOR_3000", 2, 0, false, 0, "", List.of()));
+		assertEquals("Bazaar", v.source());
+		assertEquals(2 * 5_900_000, v.total(), 0.001);
+		assertEquals(2 * 6_000_000, v.bazaarBuy(), 0.001);
+	}
+
+	@Test
+	void npcOnlyItemUsesNpcPrice() {
+		PriceBook b = book(List.of());
+		PriceBook.Valuation v = b.value(new ItemInfo("COBBLESTONE", 64, 0, false, 0, "", List.of()));
+		assertEquals("NPC", v.source());
+		assertEquals(64, v.total(), 0.001);
+		// NPC pays more than the Bazaar for this one, so NPC wins
+		assertEquals("NPC", b.value(plain("ENCHANTED_COAL")).source());
+		assertNull(b.value(plain("UNKNOWN_THING")));
+	}
+
+	@Test
+	void auctionItemAddsUpgradesToLowestBin() {
+		Map<String, Object> extra = new java.util.HashMap<>();
+		extra.put("id", "HYPERION");
+		extra.put("rarity_upgrades", 1);
+		extra.put("hot_potato_count", 15);
+		extra.put("upgrade_level", 6);
+		extra.put("modifier", "fabled");
+		extra.put("enchantments", Map.of("sharpness", 7, "telekinesis", 1));
+		extra.put("gems", Map.of("SAPPHIRE_0", "PERFECT", "COMBAT_0", Map.of("quality", "PERFECT"), "COMBAT_0_gem", "SAPPHIRE",
+				"unlocked_slots", List.of("SAPPHIRE_0")));
+		ItemInfo info = ItemInfo.parse(extra, 1, "Fabled Hyperion");
+		assertEquals("HYPERION", info.key());
+		assertEquals("HYPERION+RECOMB+6STAR", info.flipKey());
+
+		PriceBook b = book(List.of(listing("a", plain("HYPERION"), 800_000_000), listing("b", plain("HYPERION"), 820_000_000)));
+		PriceBook.Valuation v = b.value(info);
+		double expected = 800_000_000
+				+ 6_000_000 * 0.8            // recomb
+				+ 10 * 80_000 + 5 * 1_000_000 * 0.6 // potato books
+				+ 20_000_000 * 0.85          // sharpness 7 (telekinesis has no price)
+				+ 2 * 15_000_000             // two perfect sapphires
+				+ 3_000_000                  // fabled reforge stone
+				+ 5 * 100 * 2_000 * 0.75     // five essence stars
+				+ 10_000_000;                // first master star
+		assertEquals("AH", v.source());
+		assertEquals(expected, v.total(), 0.001);
+		assertEquals(2, v.comparables());
+		// a listing is never compared with itself
+		assertEquals(820_000_000, b.value(plain("HYPERION"), "a").total(), 0.001);
+	}
+
+	@Test
+	void petValueUsesSameOrHigherLevelOnly() {
+		ItemInfo lvl1 = new ItemInfo("PET_TIGER_LEGENDARY", 1, 1, false, 0, "", List.of());
+		ItemInfo lvl80 = new ItemInfo("PET_TIGER_LEGENDARY", 1, 80, false, 0, "", List.of());
+		ItemInfo lvl100 = new ItemInfo("PET_TIGER_LEGENDARY", 1, 100, false, 0, "", List.of());
+		PriceBook b = book(List.of(listing("a", lvl1, 5_000_000), listing("b", lvl100, 30_000_000)));
+		assertEquals(5_000_000, b.value(lvl1, "x").total(), 0.001);
+		assertEquals(30_000_000, b.value(lvl80).total(), 0.001);
+		assertEquals(30_000_000, b.value(lvl100, "x").total(), 0.001);
+	}
+
+	@Test
+	void flipNeedsProfitValueAndPercent() {
+		List<Auctions.Listing> ls = List.of(
+				listing("cheap", plain("HYPERION"), 600_000_000),
+				listing("b", plain("HYPERION"), 700_000_000),
+				listing("c", plain("HYPERION"), 710_000_000),
+				listing("d", plain("HYPERION"), 720_000_000),
+				listing("lonely", plain("DIRT"), 10), listing("g", plain("DIRT"), 1_000_000));
+		PriceBook b = book(ls);
+		List<FlipFinder.Flip> flips = FlipFinder.find(b, new FlipFinder.Filters(1_000_000, Double.MAX_VALUE, 0, 0, 3));
+		assertEquals(1, flips.size());
+		assertEquals("cheap", flips.get(0).listing().uuid());
+		assertEquals(700_000_000, flips.get(0).value(), 0.001);
+		assertEquals(700_000_000 * 0.965 - 600_000_000, flips.get(0).profit(), 0.001);
+
+		assertTrue(FlipFinder.find(b, new FlipFinder.Filters(1, 100_000_000, 0, 0, 3)).isEmpty(), "budget");
+		assertTrue(FlipFinder.find(b, new FlipFinder.Filters(1, Double.MAX_VALUE, 800_000_000, 0, 3)).isEmpty(), "min value");
+		assertTrue(FlipFinder.find(b, new FlipFinder.Filters(1, Double.MAX_VALUE, 0, 0.5, 3)).isEmpty(), "min percent");
+		assertEquals(1, FlipFinder.find(b, new FlipFinder.Filters(1, Double.MAX_VALUE, 0, 0.1, 3)).size());
+	}
+
+	@Test
+	void calculator() {
+		assertEquals(15_000_000, Calc.eval("5m*3"), 0.001);
+		assertEquals(62_500_000, Calc.eval("(1.2b - 950m) / 4"), 0.001);
+		assertEquals(3_000_000, Calc.eval("15% * 20m"), 0.001);
+		assertEquals(160_000, Calc.eval("64x 2.5k"), 0.001);
+		assertEquals(-8, Calc.eval("-2^3"), 0.001);
+		assertEquals(7, Calc.eval("1 + 2 * 3"), 0.001);
+		assertEquals(1_234_567, Calc.eval("1,234,567"), 0.001);
+		assertThrows(IllegalArgumentException.class, () -> Calc.eval("5m*"));
+		assertThrows(IllegalArgumentException.class, () -> Calc.eval("hello"));
+		assertThrows(IllegalArgumentException.class, () -> Calc.eval("1/0"));
+		assertEquals("15M (15,000,000)", Calc.describe(15_000_000));
+		assertEquals("42", Calc.describe(42));
 	}
 }

@@ -22,6 +22,18 @@ loom {
 	}
 }
 
+// Automated in-game test: starts a real client, opens a world and checks the mod's screens.
+// Run with: ./gradlew runClientGameTest   (screenshots land in build/run/clientGameTest/screenshots)
+fabricApi {
+	configureTests {
+		createSourceSet = true
+		modId = "sbflipper-test"
+		enableGameTests = false
+		enableClientGameTests = true
+		eula = true
+	}
+}
+
 dependencies {
 	// To change the versions see the gradle.properties file
 	minecraft "com.mojang:minecraft:${project.minecraft_version}"
@@ -93,4 +105,11 @@ test {
 		showStandardStreams = true
 		exceptionFormat = "full"
 	}
+}
+
+// Prices normally load only on Hypixel; the game test runs in singleplayer.
+loom.runs.matching { it.name == "clientGameTest" }.configureEach {
+	vmArg "-Dsbflipper.forceActive=true"
+	if (System.getenv("SBFLIP_TEST_LIVE") == "1") vmArg "-Dsbflipper.testLive=true"
+	if (System.getenv("SBFLIP_CACHE") != null) vmArg "-Dsbflipper.cacheDir=" + System.getenv("SBFLIP_CACHE")
 }

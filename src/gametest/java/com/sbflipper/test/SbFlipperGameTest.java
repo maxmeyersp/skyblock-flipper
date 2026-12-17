@@ -1,0 +1,114 @@
+package com.sbflipper.test;
+
+import com.sbflipper.client.SbFlipperClient;
+import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
+import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
+import net.minecraft.client.gui.screens.inventory.InventoryScreen;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.TooltipFlag;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Runs the mod in a real client (singleplayer world, live Hypixel prices) and checks the
+ * item values, the calculator box and the commands. Needs -Dsbflipper.forceActive=true,
+ * which the Gradle run config sets, because prices normally only load on Hypixel.
+ */
+public class SbFlipperGameTest implements FabricClientGameTest {
+	private static final Logger LOG = LoggerFactory.getLogger("sbflipper-test");
+	private static final int KEY_E = 69, KEY_ESCAPE = 256;
+
+	@Override
+	public void runTest(ClientGameTestContext context) {
+		try (TestSingleplayerContext world = context.worldBuilder().create()) {
+			world.getServer().runCommand("clear @p");
+			world.getServer().runCommand("give @p diamond_sword[custom_name='\"Fabled Hyperion\"',custom_data={id:\"HYPERION\",rarity_upgrades:1,hot_potato_count:15,upgrade_level:5,modifier:\"fabled\",enchantments:{sharpness:7,ultimate_wise:5}}] 1");
+			world.getServer().runCommand("give @p coal[custom_data={id:\"ENCHANTED_COAL\"}] 64");
+			world.getServer().runCommand("give @p cobblestone[custom_data={id:\"COBBLESTONE\"}] 64");
+			world.getServer().runCommand("give @p bone[custom_name='\"[Lvl 100] Tiger\"',custom_data={id:\"PET\",petInfo:'{\"type\":\"TIGER\",\"tier\":\"LEGENDARY\",\"exp\":3.0E7}'}] 1");
+			world.getServer().runCommand("give @p stick 1");
+
+			context.waitFor(mc -> SbFlipperClient.currentPrices() != null, 20 * 120);
+			context.waitTicks(20);
+
+			List<String> tips = context.computeOnClient(mc -> {
+				List<String> out = new ArrayList<>();
+				for (int slot = 0; slot < 5; slot++) {
+					ItemStack stack = mc.player.getInventory().getItem(slot);
+					StringBuilder b = new StringBuilder("slot " + slot + ":");
+					for (Component line : stack.getTooltipLines(Item.TooltipContext.of(mc.level), mc.player, TooltipFlag.NORMAL)) {
+						b.append(" | ").append(line.getString());
+					}
+					out.add(b.toString());
+				}
+				return out;
+			});
+			tips.forEach(t -> LOG.info("TOOLTIP {}", t));
+			require(tips.get(0).contains("Value:") && tips.get(0).contains("AH estimate"), "Hyperion should show an AH value: " + tips.get(0));
+			require(tips.get(1).contains("Bazaar sell") || tips.get(1).contains("NPC sell"), "Enchanted coal should show a Bazaar or NPC value: " + tips.get(1));
+			require(tips.get(2).contains("NPC sell"), "Cobblestone should show the NPC price: " + tips.get(2));
+			require(tips.get(3).contains("Value:"), "Pet should show a value: " + tips.get(3));
+			require(!tips.get(4).contains("Value:"), "A plain stick has no SkyBlock value: " + tips.get(4));
+
+			// Inventory with the calculator box
+			context.getInput().pressKey(options -> options.keyInventory);
+			context.waitForScreen(InventoryScreen.class);
+			double scale = context.computeOnClient(mc -> (double) mc.getWindow().getGuiScale());
+			context.getInput().setCursorPos(20 * scale, 10 * scale);
+			context.getInput().pressMouse(0);
+			context.waitTick();
+			context.getInput().typeChars("5m*3");
+			context.waitTick();
+			context.getInput().pressKey(KEY_E); // must type, not close the inventory
+			context.waitTicks(2);
+			require(context.computeOnClient(mc -> mc.gui.screen() instanceof InventoryScreen), "E closed the inventory while typing in the calculator");
+
+			// Hover the Hyperion in hotbar slot 0 (hold shift for the breakdown)
+			int[] size = context.computeOnClient(mc -> new int[]{mc.gui.screen().width, mc.gui.screen().height});
+			double slotX = (size[0] - 176) / 2.0 + 8 + 8, slotY = (size[1] - 166) / 2.0 + 142 + 8;
+			context.getInput().setCursorPos(slotX * scale, slotY * scale);
+			context.waitTicks(3);
+			context.takeScreenshot("1-inventory-value-and-calculator");
+			context.getInput().holdShift();
+			context.waitTicks(3);
+			context.takeScreenshot("2-inventory-value-breakdown");
+			context.getInput().releaseShift();
+
+			context.getInput().pressKey(KEY_ESCAPE); // first Escape leaves the calculator
+			context.waitTicks(2);
+			require(context.computeOnClient(mc -> mc.gui.screen() instanceof InventoryScreen), "First Escape should only leave the calculator box");
+			context.getInput().pressKey(KEY_ESCAPE);
+			context.waitTicks(2);
+			require(context.computeOnClient(mc -> mc.gui.screen() == null), "Second Escape should close the inventory");
+
+			// Commands
+			context.runOnClient(mc -> mc.player.connection.sendCommand("calc (1.2b - 950m) / 4"));
+			context.runOnClient(mc -> mc.player.connection.sendCommand("sbflip minprofit 500k"));
+			context.runOnClient(mc -> mc.player.connection.sendCommand("sbflip ah 5"));
+			context.waitTicks(40);
+			context.takeScreenshot("3-chat-flips");
+			context.runOnClient(mc -> mc.player.connection.sendCommand("sbflip crafts 5"));
+			context.waitTicks(40);
+			context.takeScreenshot("4-chat-crafts");
+
+			if (Boolean.getBoolean("sbflipper.testLive")) {
+				context.runOnClient(mc -> mc.player.connection.sendCommand("sbflip minprofit 1"));
+				context.runOnClient(mc -> mc.player.connection.sendCommand("sbflip minpercent 0"));
+				context.runOnClient(mc -> mc.player.connection.sendCommand("sbflip live on"));
+				context.waitTicks(20 * 75);
+				context.takeScreenshot("5-chat-live-flips");
+				context.runOnClient(mc -> mc.player.connection.sendCommand("sbflip live off"));
+			}
+		}
+	}
+
+	private static void require(boolean ok, String message) {
+		if (!ok) throw new AssertionError(message);
+	}
+}

@@ -1,53 +1,89 @@
 package com.sbflipper.client;
 
 import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.arguments.DoubleArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
+import com.sbflipper.core.Calc;
 import com.sbflipper.core.Coins;
 import com.sbflipper.core.CraftFinder;
 import com.sbflipper.core.FlipFinder;
-import com.sbflipper.core.Market;
+import com.sbflipper.core.ItemInfo;
+import com.sbflipper.core.MarketService;
+import com.sbflipper.core.PriceBook;
 import com.sbflipper.core.Settings;
 import com.sbflipper.core.Updater;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
+import net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
-import net.fabricmc.loader.api.ModContainer;
 import net.fabricmc.loader.api.FabricLoader;
+import net.fabricmc.loader.api.ModContainer;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ServerData;
+import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.HoverEvent;
 import net.minecraft.network.chat.MutableComponent;
+import net.minecraft.sounds.SoundEvents;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 
+import static com.sbflipper.client.Chat.fail;
+import static com.sbflipper.client.Chat.prefix;
+import static com.sbflipper.client.Chat.say;
 import static net.fabricmc.fabric.api.client.command.v2.ClientCommands.argument;
 import static net.fabricmc.fabric.api.client.command.v2.ClientCommands.literal;
 
 /**
- * Client entry point. Adds the /sbflip command.
+ * Client entry point: item values in descriptions, the calculator box, the live flip alerts
+ * and the /sbflip command.
  *
- * Everything here only reads public price data and prints it in chat. Nothing is bought,
- * bid on or clicked automatically: that would break Hypixel's rules.
+ * Everything here only reads public price data and shows it. Nothing is bought, bid on or
+ * clicked automatically: that would break Hypixel's rules.
  */
 public class SbFlipperClient implements ClientModInitializer {
-	private Market market;
+	private static final Logger LOG = LoggerFactory.getLogger("sbflipper");
+	private static final Set<String> WARNED = ConcurrentHashMap.newKeySet();
+
+	private static SbFlipperClient instance;
+
+	private MarketService market;
 	private Settings settings;
 	private Updater updater;
 	private boolean checkedForUpdate;
+	private final TooltipValues tooltips = new TooltipValues();
+
+	/** Logs a problem once instead of every frame; a broken extra must never crash the game. */
+	static void warnOnce(String what, Throwable t) {
+		if (WARNED.add(what)) LOG.warn("SkyBlock Flipper: {} failed", what, t);
+	}
+
+	/** Current prices, or null while they are still loading. Used by the automated game test. */
+	public static PriceBook currentPrices() {
+		return instance == null ? null : instance.market.book();
+	}
 
 	@Override
 	public void onInitializeClient() {
+		instance = this;
 		Path config = FabricLoader.getInstance().getConfigDir();
 		settings = Settings.load(config.resolve("sbflipper.json"));
-		market = new Market(config.resolve("sbflipper"));
+		String cacheOverride = System.getProperty("sbflipper.cacheDir");
+		Path cache = cacheOverride != null ? Path.of(cacheOverride) : config.resolve("sbflipper");
+		market = new MarketService(cache, settings, this::announceFlip);
+		market.start();
 
 		ModContainer mod = FabricLoader.getInstance().getModContainer("sbflipper").orElseThrow();
 		String version = mod.getMetadata().getVersion().getFriendlyString();
@@ -58,12 +94,33 @@ public class SbFlipperClient implements ClientModInitializer {
 		updater.cleanup();
 
 		ClientCommandRegistrationCallback.EVENT.register((dispatcher, context) -> register(dispatcher));
-		// Look for a new version once per game session, the first time you join a world or server.
+
 		ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
+			market.setActive(shouldRun(client));
+			// Look for a new version once per game session, the first time you join a world or server.
 			if (checkedForUpdate || !settings.checkForUpdates) return;
 			checkedForUpdate = true;
 			checkForUpdate(false);
 		});
+		ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> market.setActive(false));
+
+		ItemTooltipCallback.EVENT.register((stack, context, flag, lines) -> {
+			if (!settings.showValues) return;
+			try {
+				tooltips.append(stack, lines, market.book(), market.isActive(), Minecraft.getInstance().hasShiftDown());
+			} catch (Throwable t) {
+				warnOnce("item value", t);
+			}
+		});
+
+		CalculatorOverlay.register(settings);
+	}
+
+	/** Prices are only downloaded while you are on Hypixel (unless that setting is turned off). */
+	private boolean shouldRun(Minecraft client) {
+		if (!settings.onlyOnHypixel || Boolean.getBoolean("sbflipper.forceActive")) return true;
+		ServerData server = client.getCurrentServer();
+		return server != null && server.ip != null && server.ip.toLowerCase(Locale.ROOT).contains("hypixel");
 	}
 
 	private void register(CommandDispatcher<FabricClientCommandSource> d) {
@@ -71,25 +128,42 @@ public class SbFlipperClient implements ClientModInitializer {
 				.executes(this::help)
 				.then(literal("help").executes(this::help))
 				.then(literal("crafts")
-						.executes(c -> crafts(c, false, settings.resultCount))
+						.executes(c -> crafts(false, settings.resultCount))
 						.then(argument("count", IntegerArgumentType.integer(1, 50))
-								.executes(c -> crafts(c, false, IntegerArgumentType.getInteger(c, "count")))))
+								.executes(c -> crafts(false, IntegerArgumentType.getInteger(c, "count")))))
 				.then(literal("forge")
-						.executes(c -> crafts(c, true, settings.resultCount))
+						.executes(c -> crafts(true, settings.resultCount))
 						.then(argument("count", IntegerArgumentType.integer(1, 50))
-								.executes(c -> crafts(c, true, IntegerArgumentType.getInteger(c, "count")))))
+								.executes(c -> crafts(true, IntegerArgumentType.getInteger(c, "count")))))
 				.then(literal("ah")
-						.executes(c -> flips(c, settings.resultCount))
+						.executes(c -> flips(settings.resultCount))
 						.then(argument("count", IntegerArgumentType.integer(1, 50))
-								.executes(c -> flips(c, IntegerArgumentType.getInteger(c, "count")))))
+								.executes(c -> flips(IntegerArgumentType.getInteger(c, "count")))))
+				.then(literal("live")
+						.executes(c -> liveStatus())
+						.then(literal("on").executes(c -> setLive(true)))
+						.then(literal("off").executes(c -> setLive(false))))
 				.then(literal("budget")
-						.executes(c -> showSettings(c))
-						.then(argument("coins", StringArgumentType.word())
-								.executes(c -> setCoins(c, "budget"))))
+						.executes(c -> showSettings())
+						.then(argument("coins", StringArgumentType.word()).executes(c -> setCoins(c, "budget"))))
 				.then(literal("minprofit")
-						.executes(c -> showSettings(c))
-						.then(argument("coins", StringArgumentType.word())
-								.executes(c -> setCoins(c, "minprofit"))))
+						.executes(c -> showSettings())
+						.then(argument("coins", StringArgumentType.word()).executes(c -> setCoins(c, "minprofit"))))
+				.then(literal("minvalue")
+						.executes(c -> showSettings())
+						.then(argument("coins", StringArgumentType.word()).executes(c -> setCoins(c, "minvalue"))))
+				.then(literal("minpercent")
+						.executes(c -> showSettings())
+						.then(argument("percent", DoubleArgumentType.doubleArg(0, 10_000)).executes(c -> {
+							settings.flipMinPercent = DoubleArgumentType.getDouble(c, "percent");
+							settings.save();
+							return showSettings();
+						})))
+				.then(literal("toggle")
+						.then(literal("values").executes(c -> toggle("values")))
+						.then(literal("calculator").executes(c -> toggle("calculator")))
+						.then(literal("sound").executes(c -> toggle("sound"))))
+				.then(literal("settings").executes(c -> showSettings()))
 				.then(literal("update").executes(c -> {
 					installUpdate();
 					return 1;
@@ -100,37 +174,50 @@ public class SbFlipperClient implements ClientModInitializer {
 				}))
 				.then(literal("refresh").executes(c -> {
 					market.clear();
-					c.getSource().sendFeedback(prefix().append("Cleared cached prices and recipes."));
+					say(prefix().append("Cleared cached prices and recipes."));
 					return 1;
+				})));
+
+		d.register(literal("calc")
+				.then(argument("sum", StringArgumentType.greedyString()).executes(c -> {
+					String sum = StringArgumentType.getString(c, "sum");
+					try {
+						say(prefix().append(Chat.text(sum + " = ", ChatFormatting.GRAY))
+								.append(Chat.text(Calc.describe(Calc.eval(sum)), ChatFormatting.GREEN)));
+						return 1;
+					} catch (IllegalArgumentException e) {
+						c.getSource().sendError(Component.literal("Can't work that out: " + e.getMessage()));
+						return 0;
+					}
 				})));
 	}
 
 	private int help(CommandContext<FabricClientCommandSource> c) {
-		FabricClientCommandSource s = c.getSource();
-		s.sendFeedback(prefix().append(Component.literal("SkyBlock Flipper commands").withStyle(ChatFormatting.BOLD)));
-		s.sendFeedback(line("/sbflip crafts [n]", "most profitable crafts (bazaar & AH prices)"));
-		s.sendFeedback(line("/sbflip forge [n]", "best Dwarven Forge recipes (hover for forge time)"));
-		s.sendFeedback(line("/sbflip ah [n]", "auction house BIN flips; click one to open it"));
-		s.sendFeedback(line("/sbflip budget <coins>", "most you want to spend, e.g. 5m (0 = no limit)"));
-		s.sendFeedback(line("/sbflip minprofit <coins>", "smallest AH flip profit to show, e.g. 200k"));
-		s.sendFeedback(line("/sbflip refresh", "re-download prices and recipes"));
-		s.sendFeedback(line("/sbflip version", "your version, and check for updates"));
-		s.sendFeedback(line("/sbflip update", "download the newest version (applies on restart)"));
+		say(prefix().append(Chat.text("SkyBlock Flipper " + updater.currentVersion(), ChatFormatting.BOLD)));
+		say(line("/sbflip crafts [n]", "most profitable crafts (bazaar & AH prices)"));
+		say(line("/sbflip forge [n]", "best Dwarven Forge recipes (hover for forge time)"));
+		say(line("/sbflip ah [n]", "auction house BIN flips; click one to open it"));
+		say(line("/sbflip live on|off", "alert me when a new underpriced auction appears"));
+		say(line("/sbflip budget <coins>", "most to spend, e.g. 5m (0 = no limit)"));
+		say(line("/sbflip minprofit <coins>", "smallest flip profit, e.g. 200k"));
+		say(line("/sbflip minvalue <coins>", "smallest item value for flips, e.g. 1m"));
+		say(line("/sbflip minpercent <n>", "smallest flip profit in percent, e.g. 20"));
+		say(line("/sbflip toggle values|calculator|sound", "turn a feature on or off"));
+		say(line("/sbflip settings", "show your current settings"));
+		say(line("/calc <sum>", "calculator, e.g. /calc 5m*3 (also a box on inventory screens)"));
+		say(line("/sbflip version | update | refresh", "updates and re-downloading prices"));
 		return 1;
 	}
 
-	private int crafts(CommandContext<FabricClientCommandSource> c, boolean forge, int count) {
-		say(prefix().append(forge ? "Pricing forge recipes..." : "Pricing crafts... (first run downloads recipes, ~20s)")
-				.withStyle(ChatFormatting.GRAY));
-		CompletableFuture.allOf(market.recipes(), market.bazaar(), market.auctions())
-				.thenApply(v -> CraftFinder.find(market.recipes().join(), market.bazaar().join(),
-						market.auctions().join(), forge, settings.craftFilters()))
+	// --- crafts ---
+
+	private int crafts(boolean forge, int count) {
+		say(prefix().append(forge ? "Pricing forge recipes..." : "Pricing crafts...").withStyle(ChatFormatting.GRAY));
+		market.fresh()
+				.thenApply(b -> CraftFinder.find(b.data().recipes(), b.bazaar(), b.auctions(), forge, settings.craftFilters()))
 				.whenComplete((results, err) -> {
-					if (err != null) {
-						fail(err);
-						return;
-					}
-					showCrafts(results, forge, count);
+					if (err != null) fail(err);
+					else showCrafts(results, forge, count);
 				});
 		return 1;
 	}
@@ -140,83 +227,118 @@ public class SbFlipperClient implements ClientModInitializer {
 			say(prefix().append("No profitable " + (forge ? "forge recipes" : "crafts") + " found with your settings."));
 			return;
 		}
-		say(prefix().append(Component.literal(forge ? "Top forge recipes (profit per item)" : "Top crafts (profit per craft)")
-				.withStyle(ChatFormatting.BOLD)));
+		say(prefix().append(Chat.text(forge ? "Top forge recipes (profit per item)" : "Top crafts (profit per craft)", ChatFormatting.BOLD)));
 		int i = 1;
 		for (CraftFinder.Result r : results.subList(0, Math.min(count, results.size()))) {
-			MutableComponent hover = Component.literal(r.recipe().outputName()).withStyle(ChatFormatting.YELLOW);
-			hover.append(Component.literal("\nIngredients (insta-buy):").withStyle(ChatFormatting.GRAY));
+			MutableComponent hover = Chat.text(r.recipe().outputName(), ChatFormatting.YELLOW);
+			hover.append(Chat.text("\nIngredients (insta-buy):", ChatFormatting.GRAY));
 			for (var e : r.costs().entrySet()) {
-				hover.append(Component.literal("\n " + pretty(e.getKey()) + " x" + amount(r.recipe().inputs().get(e.getKey()))
-						+ ": " + Coins.format(e.getValue())).withStyle(ChatFormatting.WHITE));
+				hover.append(Chat.text("\n " + ItemInfo.pretty(e.getKey()) + " x" + amount(r.recipe().inputs().get(e.getKey()))
+						+ ": " + Coins.format(e.getValue()), ChatFormatting.WHITE));
 			}
-			hover.append(Component.literal("\nCost: " + Coins.format(r.cost())).withStyle(ChatFormatting.RED));
-			hover.append(Component.literal("\nSell " + r.recipe().outputCount() + " on " + r.soldOn() + " (after tax): "
-					+ Coins.format(r.sellEach() * r.recipe().outputCount())).withStyle(ChatFormatting.GREEN));
-			if (forge) hover.append(Component.literal("\nForge time: " + duration(r.recipe().durationSec())).withStyle(ChatFormatting.AQUA));
+			hover.append(Chat.text("\nCost: " + Coins.format(r.cost()), ChatFormatting.RED));
+			hover.append(Chat.text("\nSell " + r.recipe().outputCount() + " on " + r.soldOn() + " (after tax): "
+					+ Coins.format(r.sellEach() * r.recipe().outputCount()), ChatFormatting.GREEN));
+			if (forge) hover.append(Chat.text("\nForge time: " + duration(r.recipe().durationSec()), ChatFormatting.AQUA));
 			if (!r.recipe().requirement().isBlank()) {
-				hover.append(Component.literal("\n" + r.recipe().requirement()).withStyle(ChatFormatting.DARK_GRAY));
+				hover.append(Chat.text("\n" + r.recipe().requirement(), ChatFormatting.DARK_GRAY));
 			}
-
-			MutableComponent row = Component.literal(" " + i++ + ". ").withStyle(ChatFormatting.DARK_GRAY)
-					.append(Component.literal(r.recipe().outputName()).withStyle(ChatFormatting.YELLOW))
-					.append(Component.literal(" +" + Coins.format(r.profit())).withStyle(ChatFormatting.GREEN))
-					.append(Component.literal(forge ? " (" + Coins.format(r.profitPerHour()) + "/h)" : "").withStyle(ChatFormatting.AQUA))
-					.append(Component.literal(" cost " + Coins.format(r.cost()) + ", " + percent(r.margin()) + ", " + r.soldOn())
-							.withStyle(ChatFormatting.GRAY));
+			MutableComponent row = Chat.text(" " + i++ + ". ", ChatFormatting.DARK_GRAY)
+					.append(Chat.text(r.recipe().outputName(), ChatFormatting.YELLOW))
+					.append(Chat.text(" +" + Coins.format(r.profit()), ChatFormatting.GREEN))
+					.append(Chat.text(forge ? " (" + Coins.format(r.profitPerHour()) + "/h)" : "", ChatFormatting.AQUA))
+					.append(Chat.text(" cost " + Coins.format(r.cost()) + ", " + percent(r.margin()) + ", " + r.soldOn(), ChatFormatting.GRAY));
 			say(row.withStyle(s -> s.withHoverEvent(new HoverEvent.ShowText(hover))));
 		}
-		say(Component.literal(" Hover a line for the ingredient list.").withStyle(ChatFormatting.DARK_GRAY, ChatFormatting.ITALIC));
+		say(Chat.text(" Hover a line for the ingredient list.", ChatFormatting.DARK_GRAY, ChatFormatting.ITALIC));
 	}
 
-	private int flips(CommandContext<FabricClientCommandSource> c, int count) {
-		say(prefix().append("Scanning the auction house... (a few seconds)").withStyle(ChatFormatting.GRAY));
-		market.auctions()
-				.thenApply(a -> FlipFinder.find(a, settings.flipFilters()))
+	// --- auction flips ---
+
+	private int flips(int count) {
+		say(prefix().append("Checking the auction house...").withStyle(ChatFormatting.GRAY));
+		market.fresh()
+				.thenApply(b -> FlipFinder.find(b, settings.flipFilters()))
 				.whenComplete((flips, err) -> {
 					if (err != null) {
 						fail(err);
-						return;
+					} else if (flips.isEmpty()) {
+						say(prefix().append("No flips match your filters (/sbflip settings)."));
+					} else {
+						say(prefix().append(Chat.text("Top AH flips", ChatFormatting.BOLD)));
+						int i = 1;
+						for (FlipFinder.Flip f : flips.subList(0, Math.min(count, flips.size()))) {
+							say(flipRow(Chat.text(" " + i++ + ". ", ChatFormatting.DARK_GRAY), f));
+						}
+						say(Chat.text(" Hover for the maths, click to open. Always check the item before buying.",
+								ChatFormatting.DARK_GRAY, ChatFormatting.ITALIC));
 					}
-					showFlips(flips, count);
 				});
 		return 1;
 	}
 
-	private void showFlips(List<FlipFinder.Flip> flips, int count) {
-		if (flips.isEmpty()) {
-			say(prefix().append("No flips found with your budget and minimum profit."));
-			return;
+	/** Called from the background thread when the live flipper spots a new underpriced auction. */
+	private void announceFlip(FlipFinder.Flip f) {
+		say(flipRow(Chat.text("[FLIP] ", ChatFormatting.GREEN, ChatFormatting.BOLD), f));
+		if (settings.liveSound) {
+			Minecraft mc = Minecraft.getInstance();
+			mc.execute(() -> {
+				try {
+					mc.getSoundManager().play(SimpleSoundInstance.forUI(SoundEvents.EXPERIENCE_ORB_PICKUP, 1.0f, 0.6f));
+				} catch (Throwable t) {
+					warnOnce("flip sound", t);
+				}
+			});
 		}
-		say(prefix().append(Component.literal("Top AH flips").withStyle(ChatFormatting.BOLD)));
-		int i = 1;
-		for (FlipFinder.Flip f : flips.subList(0, Math.min(count, flips.size()))) {
-			MutableComponent hover = Component.literal(f.listing().name()).withStyle(ChatFormatting.YELLOW)
-					.append(Component.literal("\nBuy at: " + Coins.format(f.listing().price())).withStyle(ChatFormatting.RED))
-					.append(Component.literal("\nNext cheapest: " + Coins.format(f.resellAt())).withStyle(ChatFormatting.WHITE))
-					.append(Component.literal("\nProfit after AH fees: " + Coins.format(f.profit())).withStyle(ChatFormatting.GREEN))
-					.append(Component.literal("\n" + f.listings() + " listed right now").withStyle(ChatFormatting.GRAY));
-			if (f.margin() > 1.0) {
-				hover.append(Component.literal("\nUnusually cheap: it may be missing enchants, gems or upgrades"
-						+ " the others have.").withStyle(ChatFormatting.RED));
-			}
-			hover
-					.append(Component.literal("\nCheck the item yourself before buying!").withStyle(ChatFormatting.GOLD))
-					.append(Component.literal("\nClick to open the auction").withStyle(ChatFormatting.AQUA));
-			MutableComponent row = Component.literal(" " + i++ + ". ").withStyle(ChatFormatting.DARK_GRAY)
-					.append(Component.literal(f.listing().name()).withStyle(tierColor(f.listing().tier())))
-					.append(Component.literal(" " + Coins.format(f.listing().price()) + " -> " + Coins.format(f.resellAt()))
-							.withStyle(ChatFormatting.GRAY))
-					.append(Component.literal(" +" + Coins.format(f.profit())).withStyle(ChatFormatting.GREEN))
-					.append(Component.literal(f.margin() > 1.0 ? " (!)" : "").withStyle(ChatFormatting.RED))
-					.append(Component.literal(" [OPEN]").withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD));
-			say(row.withStyle(s -> s
-					.withHoverEvent(new HoverEvent.ShowText(hover))
-					.withClickEvent(new ClickEvent.RunCommand("/viewauction " + f.listing().uuid()))));
-		}
-		say(Component.literal(" Prices are up to a minute old, so good flips may already be gone.")
-				.withStyle(ChatFormatting.DARK_GRAY, ChatFormatting.ITALIC));
 	}
+
+	private static MutableComponent flipRow(MutableComponent start, FlipFinder.Flip f) {
+		PriceBook.Valuation v = f.valuation();
+		boolean suspicious = f.margin() > 1.0;
+		MutableComponent hover = Chat.text(f.listing().name(), ChatFormatting.YELLOW)
+				.append(Chat.text("\nPrice: " + Coins.format(f.listing().price()), ChatFormatting.RED))
+				.append(Chat.text("\nEstimated value: " + Coins.format(f.value()), ChatFormatting.GOLD))
+				.append(Chat.text("\n  Lowest other BIN: " + Coins.format(v.base()) + " (" + v.comparables() + " listed)", ChatFormatting.GRAY));
+		int shown = 0;
+		for (PriceBook.Line l : v.lines()) {
+			if (shown++ == 6) break;
+			hover.append(Chat.text("\n  + " + l.label() + ": " + Coins.format(l.coins()), ChatFormatting.GRAY));
+		}
+		hover.append(Chat.text("\nProfit after AH fees: " + Coins.format(f.profit()) + " (" + percent(f.margin()) + ")", ChatFormatting.GREEN));
+		if (suspicious) {
+			hover.append(Chat.text("\nUnusually cheap. Check it isn't a different or damaged item.", ChatFormatting.RED));
+		}
+		hover.append(Chat.text("\nClick to open the auction", ChatFormatting.AQUA));
+
+		MutableComponent row = start
+				.append(Component.literal(f.listing().name()).withStyle(tierColor(f.listing().tier())))
+				.append(Chat.text(" " + Coins.format(f.listing().price()) + " -> " + Coins.format(f.value()), ChatFormatting.GRAY))
+				.append(Chat.text(" +" + Coins.format(f.profit()) + " (" + percent(f.margin()) + ")", ChatFormatting.GREEN))
+				.append(Chat.text(suspicious ? " (!)" : "", ChatFormatting.RED))
+				.append(Chat.text(" [OPEN]", ChatFormatting.AQUA, ChatFormatting.BOLD));
+		return row.withStyle(s -> s
+				.withHoverEvent(new HoverEvent.ShowText(hover))
+				.withClickEvent(new ClickEvent.RunCommand("/viewauction " + f.listing().uuid())));
+	}
+
+	private int setLive(boolean on) {
+		settings.liveFlips = on;
+		settings.save();
+		if (on && !market.isActive()) {
+			say(prefix().append("Live flips are on. They start when you're on Hypixel."));
+		} else {
+			say(prefix().append("Live flip alerts are " + (on ? "ON" : "OFF") + "."));
+		}
+		if (on) showSettings();
+		return 1;
+	}
+
+	private int liveStatus() {
+		say(prefix().append("Live flip alerts are " + (settings.liveFlips ? "ON" : "OFF") + ". " + market.status()));
+		return showSettings();
+	}
+
+	// --- settings ---
 
 	private int setCoins(CommandContext<FabricClientCommandSource> c, String which) {
 		String text = StringArgumentType.getString(c, "coins");
@@ -227,15 +349,35 @@ public class SbFlipperClient implements ClientModInitializer {
 			c.getSource().sendError(Component.literal("Not a coin amount: " + text + " (try 500k, 2m or 1.5b)"));
 			return 0;
 		}
-		if (which.equals("budget")) settings.flipBudget = value;
-		else settings.flipMinProfit = value;
+		switch (which) {
+			case "budget" -> settings.flipBudget = value;
+			case "minvalue" -> settings.flipMinValue = value;
+			default -> settings.flipMinProfit = value;
+		}
 		settings.save();
-		return showSettings(c);
+		return showSettings();
 	}
 
-	private int showSettings(CommandContext<FabricClientCommandSource> c) {
-		c.getSource().sendFeedback(prefix().append("Budget: " + (settings.flipBudget <= 0 ? "no limit" : Coins.format(settings.flipBudget))
-				+ ", AH min profit: " + Coins.format(settings.flipMinProfit)));
+	private int toggle(String what) {
+		boolean now;
+		switch (what) {
+			case "values" -> now = settings.showValues = !settings.showValues;
+			case "calculator" -> now = settings.calculator = !settings.calculator;
+			default -> now = settings.liveSound = !settings.liveSound;
+		}
+		settings.save();
+		say(prefix().append(ItemInfo.pretty(what) + " is now " + (now ? "ON" : "OFF") + "."));
+		return 1;
+	}
+
+	private int showSettings() {
+		say(prefix().append(Chat.text("Flip filters: ", ChatFormatting.WHITE))
+				.append(Chat.text("budget " + (settings.flipBudget <= 0 ? "no limit" : Coins.format(settings.flipBudget))
+						+ ", min profit " + Coins.format(settings.flipMinProfit)
+						+ ", min value " + Coins.format(settings.flipMinValue)
+						+ ", min percent " + trimNumber(settings.flipMinPercent) + "%", ChatFormatting.GRAY)));
+		say(Chat.text(" Live alerts " + onOff(settings.liveFlips) + ", sound " + onOff(settings.liveSound)
+				+ ", item values " + onOff(settings.showValues) + ", calculator " + onOff(settings.calculator), ChatFormatting.GRAY));
 		return 1;
 	}
 
@@ -255,8 +397,8 @@ public class SbFlipperClient implements ClientModInitializer {
 			}
 			if (updater.isNewer(release)) {
 				MutableComponent msg = prefix()
-						.append(Component.literal("Version " + release.version() + " is out (you have "
-								+ updater.currentVersion() + "). ").withStyle(ChatFormatting.WHITE))
+						.append(Chat.text("Version " + release.version() + " is out (you have "
+								+ updater.currentVersion() + "). ", ChatFormatting.WHITE))
 						.append(Component.literal("[Click to update]").withStyle(s -> s
 								.withColor(ChatFormatting.GREEN).withBold(true)
 								.withClickEvent(new ClickEvent.RunCommand("/sbflip update"))
@@ -295,11 +437,13 @@ public class SbFlipperClient implements ClientModInitializer {
 						+ " yourself: ").append(Component.literal("[open download page]").withStyle(s -> s
 						.withColor(ChatFormatting.AQUA).withClickEvent(new ClickEvent.OpenUrl(java.net.URI.create(r.pageUrl())))))));
 			} else {
-				say(prefix().append(Component.literal("Version " + r.version()
-						+ " downloaded. Close and reopen the game to finish updating.").withStyle(ChatFormatting.GREEN)));
+				say(prefix().append(Chat.text("Version " + r.version()
+						+ " downloaded. Close and reopen the game to finish updating.", ChatFormatting.GREEN)));
 			}
 		});
 	}
+
+	// --- small helpers ---
 
 	private static String shorten(String notes) {
 		String n = notes == null ? "" : notes.strip();
@@ -307,44 +451,20 @@ public class SbFlipperClient implements ClientModInitializer {
 		return n.length() > 400 ? n.substring(0, 400) + "..." : n;
 	}
 
-	// --- chat helpers ---
-
-	private static MutableComponent prefix() {
-		return Component.literal("[SBFlip] ").withStyle(ChatFormatting.GOLD);
-	}
-
 	private static Component line(String cmd, String what) {
-		return Component.literal(" " + cmd).withStyle(ChatFormatting.YELLOW)
-				.append(Component.literal(" - " + what).withStyle(ChatFormatting.GRAY));
+		return Chat.text(" " + cmd, ChatFormatting.YELLOW).append(Chat.text(" - " + what, ChatFormatting.GRAY));
 	}
 
-	/** Prints to chat from any thread. */
-	private static void say(Component message) {
-		Minecraft mc = Minecraft.getInstance();
-		mc.execute(() -> {
-			if (mc.player != null) mc.player.sendSystemMessage(message);
-		});
+	private static String onOff(boolean b) {
+		return b ? "ON" : "OFF";
 	}
 
-	private static void fail(Throwable err) {
-		Throwable cause = err;
-		while (cause.getCause() != null && cause != cause.getCause()) cause = cause.getCause();
-		say(prefix().append(Component.literal("Something went wrong: " + cause.getMessage()).withStyle(ChatFormatting.RED)));
-	}
-
-	private static String pretty(String key) {
-		String s = key.replace('_', ' ').toLowerCase(Locale.ROOT);
-		StringBuilder b = new StringBuilder();
-		for (String w : s.split(" ")) {
-			if (w.isEmpty()) continue;
-			b.append(Character.toUpperCase(w.charAt(0))).append(w.substring(1)).append(' ');
-		}
-		return b.toString().trim();
+	private static String trimNumber(double d) {
+		return d == Math.rint(d) ? String.valueOf((long) d) : String.valueOf(d);
 	}
 
 	private static String amount(Double d) {
-		if (d == null) return "?";
-		return d == Math.rint(d) ? String.valueOf(d.longValue()) : String.valueOf(d);
+		return d == null ? "?" : trimNumber(d);
 	}
 
 	private static String percent(double margin) {

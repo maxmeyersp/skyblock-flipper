@@ -15,12 +15,30 @@ public final class Settings {
 	public double flipBudget = 0;
 	/** Smallest profit worth showing for an auction flip. */
 	public double flipMinProfit = 100_000;
+	/** Smallest item value for an auction flip (0 = any). */
+	public double flipMinValue = 0;
+	/** Smallest profit for an auction flip, as a percentage of the price. */
+	public double flipMinPercent = 10;
+	/** How many other copies must be on the AH before a flip's price is trusted. */
+	public int flipMinListings = 5;
 	/** Smallest profit worth showing for a craft. */
 	public double craftMinProfit = 10_000;
 	/** How many lines each command prints. */
 	public int resultCount = 10;
 	/** Tell me in chat when a new version is out. */
 	public boolean checkForUpdates = true;
+	/** Show "Value:" in item descriptions. */
+	public boolean showValues = true;
+	/** Show the calculator box on inventory and menu screens. */
+	public boolean calculator = true;
+	/** Watch for new underpriced auctions and alert me. */
+	public boolean liveFlips = false;
+	/** Play a sound with each live flip alert. */
+	public boolean liveSound = true;
+	/** Minutes between full re-reads of the auction house (about 55 MB each). */
+	public int fullScanMinutes = 15;
+	/** Only download prices while connected to Hypixel. */
+	public boolean onlyOnHypixel = true;
 
 	private transient Path file;
 
@@ -45,7 +63,8 @@ public final class Settings {
 	}
 
 	public FlipFinder.Filters flipFilters() {
-		return new FlipFinder.Filters(flipMinProfit, flipBudget <= 0 ? Double.MAX_VALUE : flipBudget, 5);
+		return new FlipFinder.Filters(flipMinProfit, flipBudget <= 0 ? Double.MAX_VALUE : flipBudget,
+				flipMinValue, flipMinPercent / 100.0, Math.max(1, flipMinListings));
 	}
 
 	public CraftFinder.Filters craftFilters() {
