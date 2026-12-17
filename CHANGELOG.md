@@ -2,6 +2,13 @@
 
 Each `## <version>` section becomes the release notes shown in-game when that version comes out.
 
+## 0.8.1
+- Every flip alert shows a risk (low, medium or high), worked out from how widely similar copies' sold
+  prices spread. In a week of real flips 3% of the low-risk ones lost money, 11% of medium and 19% of high.
+- New option Safe flips only (in the $$$ menu, or /sbflip toggle safe) alerts for low-risk flips only:
+  about two thirds as many alerts and a third as many losers. It is off until you turn it on.
+- Flip profits in item descriptions now match the alerts.
+
 ## 0.8.0
 - Fewer fake flips: one seller's joke price (a dragon helmet listed for 3.7B) no longer makes the same
   item at a normal price look like a huge bargain. Every value is now held against a yardstick: what
