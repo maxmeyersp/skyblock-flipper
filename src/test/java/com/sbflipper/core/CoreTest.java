@@ -202,12 +202,31 @@ class CoreTest {
 		assertEquals(1, flips.size());
 		assertEquals("cheap", flips.get(0).listing().uuid());
 		assertEquals(700_000_000, flips.get(0).value(), 0.001);
-		assertEquals(700_000_000 * 0.965 - 600_000_000, flips.get(0).profit(), 0.001);
+		// No sales known: the cautious resale price, well under the full value.
+		assertFalse(flips.get(0).checked());
+		double resale = FlipFinder.resale(700_000_000, 600_000_000, false);
+		assertTrue(resale > 600_000_000 && resale < 680_000_000, "resale " + resale);
+		assertEquals(resale, flips.get(0).resale(), 0.001);
+		assertEquals(Fees.netFromBin(resale) - 600_000_000, flips.get(0).profit(), 0.001);
 
 		assertTrue(FlipFinder.find(b, new FlipFinder.Filters(1, 100_000_000, 0, 0, 3)).isEmpty(), "budget");
 		assertTrue(FlipFinder.find(b, new FlipFinder.Filters(1, Double.MAX_VALUE, 800_000_000, 0, 3)).isEmpty(), "min value");
 		assertTrue(FlipFinder.find(b, new FlipFinder.Filters(1, Double.MAX_VALUE, 0, 0.5, 3)).isEmpty(), "min percent");
-		assertEquals(1, FlipFinder.find(b, new FlipFinder.Filters(1, Double.MAX_VALUE, 0, 0.1, 3)).size());
+		assertEquals(1, FlipFinder.find(b, new FlipFinder.Filters(1, Double.MAX_VALUE, 0, 0.05, 3)).size());
+	}
+
+	@Test
+	void resaleShrinksBigGaps() {
+		// Small gaps resell at about the full value, big ones for a shrinking share of the gap.
+		assertEquals(110, FlipFinder.resale(110, 100, true), 0.001);
+		double share45 = (FlipFinder.resale(145, 100, true) - 100) / 45;
+		double share200 = (FlipFinder.resale(300, 100, true) - 100) / 200;
+		assertTrue(share45 > 0.7 && share45 < 0.85, "45% gap share " + share45);
+		assertTrue(share200 > 0.6 && share200 < 0.65, "200% gap share " + share200);
+		// Unchecked values (listings only) are trusted much less.
+		assertTrue(FlipFinder.resale(145, 100, false) < FlipFinder.resale(145, 100, true));
+		// Not below the price: never a gain.
+		assertEquals(90, FlipFinder.resale(90, 100, true), 0.001);
 	}
 
 	@Test

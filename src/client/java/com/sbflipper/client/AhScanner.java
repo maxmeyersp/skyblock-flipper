@@ -1,7 +1,6 @@
 package com.sbflipper.client;
 
 import com.sbflipper.core.Coins;
-import com.sbflipper.core.Fees;
 import com.sbflipper.core.FlipFinder;
 import com.sbflipper.core.ItemInfo;
 import com.sbflipper.core.PriceBook;
@@ -137,11 +136,10 @@ final class AhScanner {
 		ItemInfo info = ItemInfo.parse(NbtConvert.toMap(data.copyTag()), stack.getCount(), stack.getHoverName().getString());
 		if (info == null) return none;
 		PriceBook.Valuation v = book.value(info, null, history.peekSales(info), listed.price());
-		if (v == null || !v.source().equals("AH") || v.comparables() < f.minListings()) return none;
-		double profit = Fees.netFromBin(v.total()) - listed.price();
-		boolean passes = profit >= Math.max(1, f.minProfit()) && profit / listed.price() >= f.minMargin()
-				&& v.total() >= f.minValue() && listed.price() <= f.budget();
-		return new Mark(book, history.version(), profit, passes);
+		// The same rule as the live flipper, realistic resale price included.
+		FlipFinder.Flip flip = FlipFinder.check(null, v, listed.price(), f);
+		if (flip == null || flip.profit() < 1) return none;
+		return new Mark(book, history.version(), flip.profit(), true);
 	}
 
 	/** Reads "Buy it now: 1,000,000 coins" (or the bid lines) from an auction listing's description. */

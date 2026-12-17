@@ -382,9 +382,10 @@ public final class MarketService {
 	private void notifyFlips(List<Auctions.Listing> fresh) {
 		PriceBook b = book;
 		FlipFinder.Filters filters = settings.flipFilters();
+		// First look on the plain value, so nothing is dropped just because its sales aren't loaded yet.
 		List<FlipFinder.Flip> flips = new ArrayList<>();
 		for (Auctions.Listing l : fresh) {
-			FlipFinder.Flip flip = FlipFinder.evaluate(l, b, filters, history);
+			FlipFinder.Flip flip = FlipFinder.candidate(l, b, filters, history == null ? null : history.peekSales(l.info()));
 			if (flip != null) flips.add(flip);
 		}
 		// Best first, and never flood the chat.
@@ -392,22 +393,23 @@ public final class MarketService {
 		int minSold = settings.flipMinSold;
 		for (FlipFinder.Flip flip : flips.subList(0, Math.min(MAX_ALERTS_PER_UPDATE, flips.size()))) {
 			if (history == null) {
-				alert(flip);
+				confirm(flip, b, filters, null);
 				continue;
 			}
 			// Before alerting, check the candidate against what copies like it really sold for. The sales
-			// are usually in memory; if not, one quick lookup. If that takes too long, alert anyway.
+			// are usually in memory; if not, one quick lookup. If that takes too long, it is judged on its
+			// listings alone, with the cautious resale price that goes with that.
 			history.salesAsync(flip.listing().info()).completeOnTimeout(null, SALES_WAIT_MS, TimeUnit.MILLISECONDS).thenAccept(sales -> {
-				if (sales == null) {
-					alert(flip);
-					return;
-				}
-				if (minSold > 0 && SalesHistory.soldPerMonth(sales, System.currentTimeMillis()) < minSold) return;
+				if (sales != null && minSold > 0 && SalesHistory.soldPerMonth(sales, System.currentTimeMillis()) < minSold) return;
 				PriceBook current = book;
-				FlipFinder.Flip checked = FlipFinder.evaluateWith(flip.listing(), current == null ? b : current, filters, sales);
-				if (checked != null) alert(checked);
+				confirm(flip, current == null ? b : current, filters, sales);
 			});
 		}
+	}
+
+	private void confirm(FlipFinder.Flip candidate, PriceBook b, FlipFinder.Filters filters, List<PriceBook.Sale> sales) {
+		FlipFinder.Flip checked = FlipFinder.evaluateWith(candidate.listing(), b, filters, sales);
+		if (checked != null) alert(checked);
 	}
 
 	private void alert(FlipFinder.Flip flip) {

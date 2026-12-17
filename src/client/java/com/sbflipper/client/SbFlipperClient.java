@@ -407,7 +407,7 @@ public class SbFlipperClient implements ClientModInitializer {
 	private static MutableComponent flipRow(MutableComponent start, FlipFinder.Flip f) {
 		PriceBook.Valuation v = f.valuation();
 		PriceBook.Estimate est = v.estimate();
-		boolean suspicious = f.margin() > 1.0;
+		boolean suspicious = f.value() > 2 * f.listing().price();
 		MutableComponent hover = Chat.text(f.listing().name(), ChatFormatting.YELLOW)
 				.append(Chat.text("\nPrice: " + Coins.format(f.listing().price()), ChatFormatting.RED))
 				.append(Chat.text("\nEstimated value: " + Coins.format(f.value()), ChatFormatting.GOLD));
@@ -423,6 +423,12 @@ public class SbFlipperClient implements ClientModInitializer {
 		} else {
 			hover.append(Chat.text("\n  No similar sales in 30 days", ChatFormatting.DARK_GRAY));
 		}
+		hover.append(Chat.text("\nLikely resale: " + Coins.format(f.resale()), ChatFormatting.GOLD));
+		if (!f.checked()) {
+			hover.append(Chat.text("\n  Cautious: not checked against sold prices yet", ChatFormatting.DARK_GRAY));
+		} else if (f.resale() < f.value() * 0.98) {
+			hover.append(Chat.text("\n  Items this cheap usually resell a bit under their value", ChatFormatting.DARK_GRAY));
+		}
 		hover.append(Chat.text("\nProfit after AH fees: " + Coins.format(f.profit()) + " (" + percent(f.margin()) + ")", ChatFormatting.GREEN));
 		if (suspicious) {
 			hover.append(Chat.text("\nUnusually cheap. Check it isn't a different or damaged item.", ChatFormatting.RED));
@@ -431,7 +437,7 @@ public class SbFlipperClient implements ClientModInitializer {
 
 		MutableComponent row = start
 				.append(Component.literal(f.listing().name()).withStyle(tierColor(f.listing().tier())))
-				.append(Chat.text(" " + Coins.format(f.listing().price()) + " -> " + Coins.format(f.value()), ChatFormatting.GRAY))
+				.append(Chat.text(" " + Coins.format(f.listing().price()) + " -> " + Coins.format(f.resale()), ChatFormatting.GRAY))
 				.append(Chat.text(" +" + Coins.format(f.profit()) + " (" + percent(f.margin()) + ")", ChatFormatting.GREEN))
 				.append(Chat.text(suspicious ? " (!)" : "", ChatFormatting.RED))
 				.append(Chat.text(" [OPEN]", ChatFormatting.AQUA, ChatFormatting.BOLD));

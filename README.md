@@ -182,10 +182,19 @@ mod such as Sodium, which Lunar Client already includes.
 
 ### Flips
 
-A flip is a BIN auction priced below the item's value. Profit = value, minus AH fees for relisting
-(1%/2%/2.5% listing fee and the 1% claim tax above 1M), minus the price. The listing is never compared with
-itself, and at least 5 other copies must be listed (`flipMinListings` in the config file). The value is the
+A flip is a BIN auction priced below the item's value. Profit = the likely resale price, minus AH fees for
+relisting (1%/2%/2.5% listing fee and the 1% claim tax above 1M), minus the price. The listing is never compared
+with itself, and at least 5 other copies must be listed (`flipMinListings` in the config file). The value is the
 same estimate as in item descriptions.
+
+The likely resale price is not the full value. Replayed on a week of real sales (about 1,100 alerts, 600 of them
+items that were really bought and resold), flips resold for about the full value when the gap was small, but for
+only about 80% of the gap at a 45% gap and two thirds of it when the item looked half price or cheaper. So the
+resale price is the price plus that share of the gap. When the item's sales haven't loaded yet and the value
+comes from listings alone, twice as many of those flips lost money and they resold for about half the gap, so
+the resale price is more cautious then and the alert says so. With this, the share of listings-only alerts that
+lost money fell from 15% to 11%; for alerts checked against sales it stays about 8%. The auction page
+highlights use the same rule.
 
 ### Live flipper speed
 
@@ -225,6 +234,8 @@ The mod is written to `build/libs/skyblock-flipper-<version>.jar` (use the one w
 
 - `./gradlew test` runs the unit tests.
 - `SBFLIP_LIVE=1 ./gradlew test` also runs a test against the live Hypixel API and prints the current top crafts and flips.
+- `SBFLIP_FLIPTEST=<folder of saved Coflnet sold pages, TAG_page.json> SBFLIP_CACHE=<cache> ./gradlew test --tests '*FlipBacktest*'`
+  replays the live flipper on those sales and prints how its alerts would have turned out.
 - `./gradlew runClient` starts Minecraft with the mod for testing.
 - `./gradlew runClientGameTest` starts a real client, opens a world and checks item values, the calculator and
   the commands automatically. Screenshots go to `build/run/clientGameTest/screenshots`.
