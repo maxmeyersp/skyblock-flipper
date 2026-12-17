@@ -29,7 +29,10 @@ public abstract class ItemEntityRendererMixin {
 	@Inject(method = "extractRenderState(Lnet/minecraft/world/entity/item/ItemEntity;Lnet/minecraft/client/renderer/entity/state/ItemEntityRenderState;F)V",
 			at = @At("TAIL"))
 	private void sbflipper$keepOnGround(ItemEntity entity, ItemEntityRenderState state, float partialTick, CallbackInfo ci) {
-		((ItemEntityStateAccess) state).sbflipper$setOnGround(entity.onGround());
+		// On servers the client is often never told an item landed, so also look for a block right under it.
+		boolean ground = entity.onGround()
+				|| !entity.level().noCollision(entity, entity.getBoundingBox().move(0, -0.05, 0));
+		((ItemEntityStateAccess) state).sbflipper$setOnGround(ground);
 	}
 
 	@WrapOperation(method = "submit(Lnet/minecraft/client/renderer/entity/state/ItemEntityRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V",

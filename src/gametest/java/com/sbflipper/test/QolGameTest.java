@@ -58,20 +58,22 @@ public class QolGameTest implements FabricClientGameTest {
 					"swing labels: " + swing.text().apply(0.0) + " / " + swing.text().apply(0.5) + " / " + swing.text().apply(1.0));
 			context.runOnClient(mc -> mc.player.swing(InteractionHand.MAIN_HAND));
 			context.waitTicks(10);
-			boolean slowStillSwinging = context.computeOnClient(mc -> mc.player.swinging);
+			float slowAnim = context.computeOnClient(mc -> mc.player.getAttackAnim(0));
 			swing.set().accept(1.0);
+			context.waitTicks(30);
+			context.runOnClient(mc -> mc.player.swing(InteractionHand.MAIN_HAND));
+			float fastStart = context.computeOnClient(mc -> mc.player.getAttackAnim(0));
+			context.waitTicks(4);
+			float fastAnim = context.computeOnClient(mc -> mc.player.getAttackAnim(0));
+			swing.set().accept(0.5);
 			context.waitTicks(10);
 			context.runOnClient(mc -> mc.player.swing(InteractionHand.MAIN_HAND));
-			context.waitTicks(4);
-			boolean fastStillSwinging = context.computeOnClient(mc -> mc.player.swinging);
-			swing.set().accept(0.5);
-			context.runOnClient(mc -> mc.player.swing(InteractionHand.MAIN_HAND));
 			context.waitTicks(2);
-			boolean normalSwinging = context.computeOnClient(mc -> mc.player.swinging);
-			LOG.info("SWING slow={} fast={} normal={}", slowStillSwinging, fastStillSwinging, normalSwinging);
-			require(slowStillSwinging, "a 0.25x swing should still be going after 10 ticks");
-			require(!fastStillSwinging, "a 4x swing should be over after 4 ticks");
-			require(normalSwinging, "a normal swing lasts 6 ticks");
+			float normalAnim = context.computeOnClient(mc -> mc.player.getAttackAnim(1));
+			LOG.info("SWING slow={} fastStart={} fast={} normal={}", slowAnim, fastStart, fastAnim, normalAnim);
+			require(slowAnim > 0.2f && slowAnim < 0.8f, "a 0.25x swing should be part way through after 10 ticks: " + slowAnim);
+			require(fastAnim == 0f, "a 4x swing should be over after 4 ticks: " + fastAnim);
+			require(normalAnim > 0f, "a normal swing lasts 6 ticks: " + normalAnim);
 
 			// FOV slider drives the vanilla FOV option
 			QolOption.Slider fov = (QolOption.Slider) rows.get(3);
