@@ -94,8 +94,9 @@ Settings are saved in `.minecraft/config/sbflipper.json`.
   1. Every current Buy It Now listing and every recent sale of the same item is compared with yours, upgrade
      by upgrade: recombobulator, each enchantment and its level (ultimate ones too), stars, hot and fuming
      potato books, gemstones, scrolls, reforge stone, runes, drill parts, dyes, skins, pet level, pet item,
-     and traits such as shiny, a candied pet, a New Year Cake's year, what was paid for a Midas weapon
-     or how many coins a Crown of Avarice has collected.
+     and traits such as shiny, a candied pet, a New Year Cake's year, what was paid for a Midas weapon,
+     how many coins a Crown of Avarice has collected, kill counters (Final Destination armour, Tarantula
+     Helmet and the like, in four bands) and how many gemstone slots are unlocked.
   2. **Similar sold**: the average sold price of the most similar copies that sold recently. The mod
      looks at the last half day first; when fewer than about four similar copies sold in that time it
      widens to 2 days and then to 10. So a price that crashed or spiked this morning shows up within
@@ -149,7 +150,10 @@ So for every item the mod uses a weight for every upgrade on it:
   starts near zero. Sales at odd prices count for little.
 - With the weights in hand it also notes what a plain copy of each item went for in the newest sales
   (the last day if enough sold, otherwise up to 30 days). Items that never carry an upgrade get this
-  too: they are read every other day and only their newest 60 sales are kept.
+  too, from five sales on: they are read every other day and only their newest 60 sales are kept.
+- Sales are stored already read into upgrades and traits. When the mod learns to read something new off
+  an item, `FORMAT` in `WeightsJob` goes up and the job reads every item's week of sales again; the mod
+  version that reads the new thing is released after that run, so the weights file knows it first.
 - The result is one small file (`weights.json.gz` on the `data` release). The mod downloads it, keeps it
   on disk and looks for a newer one once a day. The mod itself never reads the month of sales.
 - For an item the file doesn't cover, the mod runs the same fit on that item's last 400 sales.

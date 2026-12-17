@@ -2,6 +2,15 @@
 
 Each `## <version>` section becomes the release notes shown in-game when that version comes out.
 
+## 0.8.2
+- Values now know about kill counters (Final Destination armour, Tarantula Helmet, Blood God Crest and
+  others) and unlocked gemstone slots. Final Destination values are about twice as close to real sale
+  prices.
+- Things that multiply an item's price are no longer cut off: a Crown of Avarice full of coins is valued
+  about 580M above an empty one.
+- Rarely sold items without upgrades (French Bread: listed for 475M, sells for about 230M) get a real sold
+  price from five sales on, so their listings stop looking like flips.
+
 ## 0.8.1
 - Every flip alert shows a risk (low, medium or high), worked out from how widely similar copies' sold
   prices spread. In a week of real flips 3% of the low-risk ones lost money, 11% of medium and 19% of high.
