@@ -2,9 +2,12 @@
 
 A Fabric mod for **Minecraft 26.2** that helps you make coins on Hypixel SkyBlock:
 
+- **Menu**: press **K** (or `/sbflip`) for every switch and drag sliders for the flip filters.
 - **Item values**: every item's description shows what it's worth. Hold Shift for the breakdown.
+- **Sales and volatility**: auction items also show how many sold in 30 days and how jumpy the price is.
 - **Live flipper**: `/sbflip live on` alerts you when a new underpriced auction appears. Click the alert to open it.
-- **Calculator**: a box on the inventory and every menu screen (`5m*3`, `(1.2b-950m)/4`), plus `/calc`.
+- **Calculator**: a box on the inventory, trade, Bazaar and auction menus and price signs (`5m*3`, `(1.2b-950m)/4`), plus `/calc`.
+- **FPS boost**: one switch for the fastest video settings.
 - `/sbflip crafts` and `/sbflip forge` show the most profitable crafts and forge recipes.
 - `/sbflip ah` lists the best BIN flips on the auction house right now.
 
@@ -48,6 +51,9 @@ To turn the chat notice off, set `"checkForUpdates": false` in `config/sbflipper
 
 | Command | What it does |
 | --- | --- |
+| `/sbflip` or the **K** key | Open the menu. Change the key under Options > Controls > Key Binds. |
+| `/sbflip help` | List every command. |
+| `/sbflip fps on` / `off` | FPS boost: fastest video settings; `off` puts yours back. |
 | `/sbflip crafts [n]` | Top `n` crafts by profit. Hover a line for ingredients, cost and unlock requirement. |
 | `/sbflip forge [n]` | Top forge recipes. Hover for forge time. |
 | `/sbflip ah [n]` | Top auction flips right now. Hover for the maths, click to open. `(!)` means suspiciously cheap. |
@@ -56,7 +62,7 @@ To turn the chat notice off, set `"checkForUpdates": false` in `config/sbflipper
 | `/sbflip minprofit 200k` | Smallest flip profit in coins. |
 | `/sbflip minvalue 1m` | Smallest item value for a flip. |
 | `/sbflip minpercent 20` | Smallest flip profit as a percentage of the price. |
-| `/sbflip toggle values` / `calculator` / `sound` | Turn item values, the calculator box or the alert sound on or off. |
+| `/sbflip toggle values` / `calculator` / `sound` / `sold` / `volatility` | Turn a feature on or off. |
 | `/sbflip settings` | Show your current settings. |
 | `/calc 5m*3` | Calculator in chat. |
 | `/sbflip refresh` | Throw away cached prices and recipes. |
@@ -83,6 +89,34 @@ Settings are saved in `.minecraft/config/sbflipper.json`.
 - **Pets**: the cheapest BIN of the same pet and rarity at the same level or higher.
 
 It is an estimate. Things it does not know about: attributes, cosmetic variants and how fast an item sells.
+
+### Sold in 30 days and volatility
+
+These two lines appear only on auction house items (not Bazaar or NPC items).
+
+- Hypixel's API only shows the last minute of sales, so the daily history comes from
+  [Coflnet's SkyBlock data](https://sky.coflnet.com/data). Thank you to Coflnet for the free API.
+  The mod asks for one item at a time, at most about once a second, and refreshes each item every 30 minutes.
+- **Sold in 30 days** is the number of auctions of that item that sold in the last 30 days.
+- **Volatility** is shown as `(week, month)`. For each period the mod takes the average sale price of every day,
+  works out how much it changes from one day to the next (as a percentage, so a doubling and a halving count
+  the same), and takes the standard deviation of those changes. That number is mapped to a score:
+
+  | Typical daily move | up to 3% | 6% | 10% | 15% | 22% | 30% | 45% | 65% | 100% | more |
+  | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+  | Score | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
+
+  `?` means there were fewer than three days with sales. If the week scores at least 2 higher than the month,
+  the line says "spike this week": the price is moving far more than it usually does, which is what a
+  manipulation looks like. A high score in both just means the item is always jumpy. Items that sell with
+  very different upgrades (for example dungeon armour) score high because cheap and expensive copies mix.
+
+### FPS boost
+
+FPS boost sets the game's own video settings to their fastest values: fewer particles, no clouds, entity
+shadows or smooth lighting, no biome blending or menu blur, render distance at most 8, shorter entity
+distance, no VSync and no FPS cap. Switching it off restores what you had. It does not replace a rendering
+mod such as Sodium, which Lunar Client already includes.
 
 ### Flips
 

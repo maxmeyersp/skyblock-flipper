@@ -224,4 +224,34 @@ class CoreTest {
 		assertEquals("15M (15,000,000)", Calc.describe(15_000_000));
 		assertEquals("42", Calc.describe(42));
 	}
+
+	@Test
+	void salesHistoryStats() {
+		java.time.LocalDate today = java.time.LocalDate.of(2026, 12, 17);
+		StringBuilder json = new StringBuilder("[");
+		// 30 calm days at ~100M, with a wild last week
+		for (int i = 30; i >= 1; i--) {
+			double avg = i > 7 ? 100e6 * (1 + 0.01 * (i % 2)) : (i % 2 == 0 ? 100e6 : 220e6);
+			json.append("{\"min\":1,\"max\":9e9,\"avg\":").append(avg).append(",\"volume\":10,\"time\":\"")
+					.append(today.minusDays(i)).append("T00:00:00\"},");
+		}
+		json.append("{\"min\":1,\"max\":9e9,\"avg\":5e9,\"volume\":3,\"time\":\"").append(today).append("T00:00:00\"}]");
+		SalesHistory.Stats s = SalesHistory.compute(json.toString(), today);
+		assertTrue(s.found());
+		assertEquals(303, s.soldMonth());
+		assertTrue(s.weekScore() >= 8, "wild week: " + s.weekScore());
+		assertTrue(s.monthScore() < s.weekScore(), "month calmer than week");
+		assertTrue(s.recentSpike());
+
+		assertEquals(1, SalesHistory.score(0.01));
+		assertEquals(2, SalesHistory.score(0.056)); // Hyperion-like
+		assertEquals(7, SalesHistory.score(0.4));
+		assertEquals(10, SalesHistory.score(2.0));
+		assertEquals(0, SalesHistory.score(SalesHistory.volatility(List.of(1.0, 2.0))));
+		assertEquals(0.0, SalesHistory.volatility(List.of(5.0, 5.0, 5.0, 5.0)), 1e-9);
+
+		assertEquals("https://sky.coflnet.com/api/item/price/PET_TIGER/history/month?Rarity=LEGENDARY", SalesHistory.url("PET_TIGER_LEGENDARY"));
+		assertEquals("https://sky.coflnet.com/api/item/price/HYPERION/history/month", SalesHistory.url("HYPERION"));
+		assertFalse(SalesHistory.compute("{\"slug\":\"item_not_found\"}", today).found());
+	}
 }

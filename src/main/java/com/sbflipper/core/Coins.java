@@ -10,6 +10,7 @@ public final class Coins {
 		double abs = Math.abs(coins);
 		String sign = coins < 0 ? "-" : "";
 		// thresholds sit just below the round number so 999,999 shows as 1M, not 1000k
+		if (abs >= 999.5e9) return sign + trim(abs / 1e12) + "T";
 		if (abs >= 999.5e6) return sign + trim(abs / 1e9) + "B";
 		if (abs >= 999.5e3) return sign + trim(abs / 1e6) + "M";
 		if (abs >= 999.5) return sign + trim(abs / 1e3) + "k";

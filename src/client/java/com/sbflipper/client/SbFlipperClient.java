@@ -12,11 +12,17 @@ import com.sbflipper.core.FlipFinder;
 import com.sbflipper.core.ItemInfo;
 import com.sbflipper.core.MarketService;
 import com.sbflipper.core.PriceBook;
+import com.sbflipper.core.SalesHistory;
 import com.sbflipper.core.Settings;
 import com.sbflipper.core.Updater;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+import com.mojang.blaze3d.platform.InputConstants;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.resources.Identifier;
 import net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.loader.api.FabricLoader;
@@ -64,6 +70,9 @@ public class SbFlipperClient implements ClientModInitializer {
 	private Updater updater;
 	private boolean checkedForUpdate;
 	private final TooltipValues tooltips = new TooltipValues();
+	private final SalesHistory history = new SalesHistory();
+	private KeyMapping menuKey;
+	private volatile boolean openMenuNextTick;
 
 	/** Logs a problem once instead of every frame; a broken extra must never crash the game. */
 	static void warnOnce(String what, Throwable t) {
@@ -73,6 +82,15 @@ public class SbFlipperClient implements ClientModInitializer {
 	/** Current prices, or null while they are still loading. Used by the automated game test. */
 	public static PriceBook currentPrices() {
 		return instance == null ? null : instance.market.book();
+	}
+
+	/** For the automated game test: opens the menu. */
+	public static void openMenuForTest() {
+		if (instance != null) instance.openMenuNextTick = true;
+	}
+
+	String version() {
+		return updater.currentVersion();
 	}
 
 	@Override
@@ -107,13 +125,24 @@ public class SbFlipperClient implements ClientModInitializer {
 		ItemTooltipCallback.EVENT.register((stack, context, flag, lines) -> {
 			if (!settings.showValues) return;
 			try {
-				tooltips.append(stack, lines, market.book(), market.isActive(), Minecraft.getInstance().hasShiftDown());
+				tooltips.append(stack, lines, market.book(), market.isActive(), Minecraft.getInstance().hasShiftDown(),
+						settings, history);
 			} catch (Throwable t) {
 				warnOnce("item value", t);
 			}
 		});
 
-		CalculatorOverlay.register(settings);
+		CalculatorOverlay.register(settings, () -> openMenuNextTick = true);
+
+		// Menu: K by default (change it under Options > Controls > Key Binds), /sbflip, or the inventory button.
+		menuKey = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.sbflipper.menu", InputConstants.Type.KEYSYM, 75 /* K */,
+				KeyMapping.Category.register(Identifier.fromNamespaceAndPath("sbflipper", "main"))));
+		ClientTickEvents.END_CLIENT_TICK.register(client -> {
+			boolean open = openMenuNextTick;
+			openMenuNextTick = false;
+			while (menuKey.consumeClick()) open = true;
+			if (open && client.player != null) client.gui.setScreen(new SettingsScreen(this, settings));
+		});
 	}
 
 	/** Prices are only downloaded while you are on Hypixel (unless that setting is turned off). */
@@ -125,8 +154,12 @@ public class SbFlipperClient implements ClientModInitializer {
 
 	private void register(CommandDispatcher<FabricClientCommandSource> d) {
 		d.register(literal("sbflip")
-				.executes(this::help)
+				.executes(c -> openMenu())
+				.then(literal("menu").executes(c -> openMenu()))
 				.then(literal("help").executes(this::help))
+				.then(literal("fps")
+						.then(literal("on").executes(c -> fps(true)))
+						.then(literal("off").executes(c -> fps(false))))
 				.then(literal("crafts")
 						.executes(c -> crafts(false, settings.resultCount))
 						.then(argument("count", IntegerArgumentType.integer(1, 50))
@@ -162,7 +195,9 @@ public class SbFlipperClient implements ClientModInitializer {
 				.then(literal("toggle")
 						.then(literal("values").executes(c -> toggle("values")))
 						.then(literal("calculator").executes(c -> toggle("calculator")))
-						.then(literal("sound").executes(c -> toggle("sound"))))
+						.then(literal("sound").executes(c -> toggle("sound")))
+						.then(literal("sold").executes(c -> toggle("sold")))
+						.then(literal("volatility").executes(c -> toggle("volatility"))))
 				.then(literal("settings").executes(c -> showSettings()))
 				.then(literal("update").executes(c -> {
 					installUpdate();
@@ -192,8 +227,25 @@ public class SbFlipperClient implements ClientModInitializer {
 				})));
 	}
 
+	private int openMenu() {
+		openMenuNextTick = true; // the chat screen closes first, so open on the next tick
+		return 1;
+	}
+
+	private int fps(boolean on) {
+		Minecraft mc = Minecraft.getInstance();
+		mc.execute(() -> {
+			if (on) FpsBoost.apply(mc, settings);
+			else FpsBoost.restore(mc, settings);
+			say(prefix().append(on ? "FPS boost is ON: fastest video settings applied. /sbflip fps off puts yours back."
+					: "FPS boost is OFF: your old video settings are back."));
+		});
+		return 1;
+	}
+
 	private int help(CommandContext<FabricClientCommandSource> c) {
 		say(prefix().append(Chat.text("SkyBlock Flipper " + updater.currentVersion(), ChatFormatting.BOLD)));
+		say(line("/sbflip (or press K)", "open the menu with every switch and filter"));
 		say(line("/sbflip crafts [n]", "most profitable crafts (bazaar & AH prices)"));
 		say(line("/sbflip forge [n]", "best Dwarven Forge recipes (hover for forge time)"));
 		say(line("/sbflip ah [n]", "auction house BIN flips; click one to open it"));
@@ -202,7 +254,8 @@ public class SbFlipperClient implements ClientModInitializer {
 		say(line("/sbflip minprofit <coins>", "smallest flip profit, e.g. 200k"));
 		say(line("/sbflip minvalue <coins>", "smallest item value for flips, e.g. 1m"));
 		say(line("/sbflip minpercent <n>", "smallest flip profit in percent, e.g. 20"));
-		say(line("/sbflip toggle values|calculator|sound", "turn a feature on or off"));
+		say(line("/sbflip toggle values|calculator|sound|sold|volatility", "turn a feature on or off"));
+		say(line("/sbflip fps on|off", "FPS boost: fastest video settings, off puts yours back"));
 		say(line("/sbflip settings", "show your current settings"));
 		say(line("/calc <sum>", "calculator, e.g. /calc 5m*3 (also a box on inventory screens)"));
 		say(line("/sbflip version | update | refresh", "updates and re-downloading prices"));
@@ -363,6 +416,8 @@ public class SbFlipperClient implements ClientModInitializer {
 		switch (what) {
 			case "values" -> now = settings.showValues = !settings.showValues;
 			case "calculator" -> now = settings.calculator = !settings.calculator;
+			case "sold" -> now = settings.showSold = !settings.showSold;
+			case "volatility" -> now = settings.showVolatility = !settings.showVolatility;
 			default -> now = settings.liveSound = !settings.liveSound;
 		}
 		settings.save();
@@ -377,13 +432,15 @@ public class SbFlipperClient implements ClientModInitializer {
 						+ ", min value " + Coins.format(settings.flipMinValue)
 						+ ", min percent " + trimNumber(settings.flipMinPercent) + "%", ChatFormatting.GRAY)));
 		say(Chat.text(" Live alerts " + onOff(settings.liveFlips) + ", sound " + onOff(settings.liveSound)
-				+ ", item values " + onOff(settings.showValues) + ", calculator " + onOff(settings.calculator), ChatFormatting.GRAY));
+				+ ", item values " + onOff(settings.showValues) + ", sold " + onOff(settings.showSold)
+				+ ", volatility " + onOff(settings.showVolatility) + ", calculator " + onOff(settings.calculator)
+				+ ", FPS boost " + onOff(settings.fpsBoost), ChatFormatting.GRAY));
 		return 1;
 	}
 
 	// --- updates ---
 
-	private void checkForUpdate(boolean verbose) {
+	void checkForUpdate(boolean verbose) {
 		CompletableFuture.supplyAsync(() -> {
 			try {
 				return updater.latest();

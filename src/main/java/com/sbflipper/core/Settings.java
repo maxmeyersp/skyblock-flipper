@@ -29,6 +29,13 @@ public final class Settings {
 	public boolean checkForUpdates = true;
 	/** Show "Value:" in item descriptions. */
 	public boolean showValues = true;
+	/** Under the value: how many sold on the AH in the last 30 days (auction items only). */
+	public boolean showSold = true;
+	/** Under that: price volatility as (week, month), each 1-10 (auction items only). */
+	public boolean showVolatility = true;
+	/** FPS boost: faster video settings. The old ones are kept in fpsBackup so they can be put back. */
+	public boolean fpsBoost = false;
+	public java.util.Map<String, String> fpsBackup = new java.util.HashMap<>();
 	/** Show the calculator box on inventory and menu screens. */
 	public boolean calculator = true;
 	/** Watch for new underpriced auctions and alert me. */

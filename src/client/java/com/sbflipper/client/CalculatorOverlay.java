@@ -10,13 +10,17 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.StringWidget;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+import net.minecraft.client.gui.screens.inventory.AbstractSignEditScreen;
+import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.network.chat.Component;
 
 import java.util.Locale;
 
 /**
- * A calculator box in the top-left corner of the inventory and every chest-style menu.
+ * A calculator box in the top-left corner of the inventory, every chest-style menu (trade, Bazaar,
+ * auction house, ...) and the sign screens where Hypixel asks you to type a price.
  * Click it, type a sum like "5m*3" and the answer shows underneath. Enter puts the answer in the box,
  * Escape (or clicking elsewhere) gives the keyboard back to the game.
  */
@@ -30,11 +34,16 @@ final class CalculatorOverlay {
 
 	private CalculatorOverlay() {}
 
-	static void register(Settings settings) {
+	static void register(Settings settings, Runnable openMenu) {
 		ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
-			if (!settings.calculator || !(screen instanceof AbstractContainerScreen<?>)) return;
 			try {
-				attach(screen);
+				boolean menu = screen instanceof AbstractContainerScreen<?>;
+				if (settings.calculator && (menu || screen instanceof AbstractSignEditScreen)) attach(screen);
+				// The player's own inventory also gets a button for the mod's menu.
+				if (screen instanceof InventoryScreen) {
+					Screens.getWidgets(screen).add(Button.builder(Component.literal("SB Flipper"), b -> openMenu.run())
+							.bounds(settings.calculator ? 138 : 4, 2, 62, 20).build());
+				}
 			} catch (Throwable t) {
 				SbFlipperClient.warnOnce("calculator", t);
 			}
@@ -71,6 +80,12 @@ final class CalculatorOverlay {
 				box.keyPressed(key);
 			}
 			return false; // while typing, keys like E must not close the inventory
+		});
+		// Typed letters go to the box, not to the sign or menu behind it.
+		ScreenKeyboardEvents.allowCharType(screen).register((s, typed) -> {
+			if (!box.isFocused()) return true;
+			box.charTyped(typed);
+			return false;
 		});
 		ScreenMouseEvents.allowMouseClick(screen).register((s, click) -> {
 			if (box.isFocused() && !box.isMouseOver(click.x(), click.y())) unfocus(s, box);

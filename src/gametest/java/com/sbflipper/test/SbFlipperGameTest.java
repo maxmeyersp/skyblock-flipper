@@ -56,6 +56,67 @@ public class SbFlipperGameTest implements FabricClientGameTest {
 			require(tips.get(3).contains("Value:"), "Pet should show a value: " + tips.get(3));
 			require(!tips.get(4).contains("Value:"), "A plain stick has no SkyBlock value: " + tips.get(4));
 
+			// Sales history lines arrive a moment later (one lookup a second)
+			context.waitFor(mc -> {
+				ItemStack stack = mc.player.getInventory().getItem(0);
+				String tip = stack.getTooltipLines(Item.TooltipContext.of(mc.level), mc.player, TooltipFlag.NORMAL).toString();
+				return tip.contains("Sold in 30 days");
+			}, 20 * 30);
+			String withHistory = context.computeOnClient(mc -> {
+				StringBuilder b = new StringBuilder();
+				for (Component line : mc.player.getInventory().getItem(0).getTooltipLines(Item.TooltipContext.of(mc.level), mc.player, TooltipFlag.NORMAL)) {
+					b.append(" | ").append(line.getString());
+				}
+				return b.toString();
+			});
+			LOG.info("TOOLTIP with history:{}", withHistory);
+			require(withHistory.matches(".*Volatility: \\((\\d+|\\?), (\\d+|\\?)\\).*"), "Volatility line should read (week, month): " + withHistory);
+			String coal = context.computeOnClient(mc -> mc.player.getInventory().getItem(1)
+					.getTooltipLines(Item.TooltipContext.of(mc.level), mc.player, TooltipFlag.NORMAL).toString());
+			require(!coal.contains("Sold in 30 days") && !coal.contains("Volatility"), "Bazaar items must not get auction history lines: " + coal);
+
+			// FPS boost changes video settings and puts them back
+			boolean shadowsBefore = context.computeOnClient(mc -> mc.options.entityShadows().get());
+			context.runOnClient(mc -> mc.player.connection.sendCommand("sbflip fps on"));
+			context.waitTicks(5);
+			require(!context.computeOnClient(mc -> mc.options.entityShadows().get()), "FPS boost should turn entity shadows off");
+			context.runOnClient(mc -> mc.player.connection.sendCommand("sbflip fps off"));
+			context.waitTicks(5);
+			require(context.computeOnClient(mc -> mc.options.entityShadows().get()) == shadowsBefore, "FPS boost off should restore settings");
+
+			// The menu
+			SbFlipperClient.openMenuForTest();
+			context.waitTicks(5);
+			require(context.computeOnClient(mc -> mc.gui.screen() != null && mc.gui.screen().getTitle().getString().equals("SkyBlock Flipper")), "Menu should open");
+			context.takeScreenshot("0-menu");
+			context.getInput().pressKey(KEY_ESCAPE);
+			context.waitTicks(2);
+
+			// Price sign: the calculator must take the typing, not the sign
+			world.getServer().runCommand("execute at @p run setblock ~ ~ ~1 oak_sign");
+			context.waitTicks(5);
+			context.runOnClient(mc -> {
+				var sign = (net.minecraft.world.level.block.entity.SignBlockEntity) mc.level.getBlockEntity(mc.player.blockPosition().south());
+				mc.gui.setScreen(new net.minecraft.client.gui.screens.inventory.SignEditScreen(sign, true, false));
+			});
+			context.waitTicks(3);
+			double signScale = context.computeOnClient(mc -> (double) mc.getWindow().getGuiScale());
+			context.getInput().setCursorPos(20 * signScale, 10 * signScale);
+			context.getInput().pressMouse(0);
+			context.waitTick();
+			context.getInput().typeChars("64x 2.5k");
+			context.waitTicks(2);
+			context.takeScreenshot("0-sign-calculator");
+			context.getInput().pressKey(KEY_ESCAPE);
+			context.waitTick();
+			context.getInput().pressKey(KEY_ESCAPE);
+			context.waitTicks(3);
+			String signText = context.computeOnClient(mc -> {
+				var sign = (net.minecraft.world.level.block.entity.SignBlockEntity) mc.level.getBlockEntity(mc.player.blockPosition().south());
+				return sign.getFrontText().getMessage(0, false).getString();
+			});
+			require(signText.isEmpty(), "Typing in the calculator must not write on the sign, but it says: " + signText);
+
 			// Inventory with the calculator box
 			context.getInput().pressKey(options -> options.keyInventory);
 			context.waitForScreen(InventoryScreen.class);

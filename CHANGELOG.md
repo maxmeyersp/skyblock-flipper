@@ -2,6 +2,15 @@
 
 Each `## <version>` section becomes the release notes shown in-game when that version comes out.
 
+## 0.4.0
+- Menu: press K (or type /sbflip, or click "SB Flipper" in your inventory) for a menu with every switch
+  and drag sliders for the flip filters.
+- Sold in 30 days: auction items show how many sold on the auction house in the last month.
+- Volatility: auction items show (this week, this month), each from 1 calm to 10 wild. A week far above
+  the month is flagged as a possible manipulation. Both lines can be switched off in the menu.
+- Calculator: also on the sign screens where you type a price, as well as trade, Bazaar and AH menus.
+- FPS boost: one switch for the fastest video settings; switching it off puts your old ones back.
+
 ## 0.3.0
 - Item values: every SkyBlock item's description now shows "Value:". Bazaar items use the Bazaar price,
   NPC-only items the NPC sell price, and auction items an estimate (lowest BIN plus enchants, stars,
