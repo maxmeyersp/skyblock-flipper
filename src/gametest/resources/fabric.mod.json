@@ -5,7 +5,7 @@
 	"name": "SkyBlock Flipper game test",
 	"environment": "client",
 	"entrypoints": {
-		"fabric-client-gametest": ["com.sbflipper.test.SbFlipperGameTest"]
+		"fabric-client-gametest": ["com.sbflipper.test.SbFlipperGameTest", "com.sbflipper.test.QolGameTest"]
 	},
 	"depends": { "sbflipper": "*" }
 }
