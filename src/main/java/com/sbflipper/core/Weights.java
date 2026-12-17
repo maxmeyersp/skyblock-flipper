@@ -387,7 +387,9 @@ public final class Weights {
 			c.prior = 0;
 			// A trait can also make an item cheaper (a candied pet). An upgrade never does.
 			c.min = trait ? -0.9 * median : 0;
-			c.max = 0.9 * median;
+			// A trait can multiply the price (a Crown of Avarice full of coins, Final Destination armour
+			// with 50,000 kills), up to the ten times the typical price that still counts as a sensible sale.
+			c.max = (trait ? 10 : 0.9) * median;
 			// A trait is believed after fewer sales than an upgrade: nothing else explains its price.
 			c.penalty = (trait ? TRAIT_DOUBT : FLAT_DOUBT) * c.meanSquare(rho);
 			c.width = (trait ? 0.3 : 0.1) * median;

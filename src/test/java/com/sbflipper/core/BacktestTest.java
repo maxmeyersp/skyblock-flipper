@@ -42,6 +42,7 @@ class BacktestTest {
 		for (Map.Entry<String, List<PriceBook.Sale>> e : all.entrySet()) {
 			List<PriceBook.Sale> sales = new ArrayList<>(e.getValue());
 			if (sales.size() < 60) continue;
+			if (System.getenv("SBFLIP_ONLY") != null && !e.getKey().matches(System.getenv("SBFLIP_ONLY"))) continue;
 			sales.sort(Comparator.comparingLong(PriceBook.Sale::end));
 			int cut = sales.size() * 3 / 4;
 			List<PriceBook.Sale> train = List.copyOf(sales.subList(0, cut));
