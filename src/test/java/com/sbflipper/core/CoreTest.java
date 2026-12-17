@@ -226,32 +226,120 @@ class CoreTest {
 	}
 
 	@Test
+	void valueUsesClosestListingSoldPricesAndNetworth() {
+		Map<String, Object> extra = new java.util.HashMap<>();
+		extra.put("id", "HYPERION");
+		extra.put("rarity_upgrades", 1);
+		extra.put("enchantments", Map.of("sharpness", 7));
+		ItemInfo upgraded = ItemInfo.parse(extra, 1, "Hyperion");
+		double upgrades = 6_000_000 * 0.8 + 20_000_000 * 0.85; // recomb + sharpness 7 = 21.8M
+
+		// Only plain copies listed: the closest one plus the missing upgrades.
+		PriceBook plainOnly = book(List.of(listing("a", plain("HYPERION"), 800_000_000), listing("b", plain("HYPERION"), 820_000_000)));
+		PriceBook.Valuation v = plainOnly.value(upgraded);
+		assertEquals(800_000_000 + upgrades, v.total(), 0.001);
+		assertEquals(800_000_000, v.estimate().matchPrice(), 0.001);
+		assertEquals(upgrades, v.estimate().matchAdded(), 0.001);
+		assertTrue(Double.isNaN(v.estimate().cap()));
+
+		// A copy with the same upgrades is listed for less than plain + upgrades: it sets the price.
+		PriceBook withTwin = book(List.of(listing("a", plain("HYPERION"), 800_000_000), listing("twin", upgraded, 805_000_000),
+				listing("b", plain("HYPERION"), 820_000_000)));
+		v = withTwin.value(upgraded);
+		assertEquals(805_000_000, v.total(), 0.001);
+		assertEquals(805_000_000, v.estimate().matchPrice(), 0.001);
+		assertEquals(0, v.estimate().matchAdded(), 0.001);
+		assertEquals(800_000_000 + upgrades, v.estimate().networth(), 0.001);
+		// The plain copy is not dragged up by the upgraded one.
+		assertEquals(800_000_000, withTwin.value(plain("HYPERION")).total(), 0.001);
+		// A cheaper copy with MORE upgrades caps the plain one: nobody pays more for less.
+		PriceBook cheapTwin = book(List.of(listing("a", plain("HYPERION"), 800_000_000), listing("twin", upgraded, 790_000_000)));
+		assertEquals(790_000_000, cheapTwin.value(plain("HYPERION"), "a").total(), 0.001);
+
+		// Similar copies sold for less than they are listed for: the value comes down.
+		PriceBook.Sold sold = new PriceBook.Sold(700_000_000, 720_000_000, 5, 20);
+		assertEquals(708_000_000, sold.price(), 0.001);
+		v = withTwin.value(upgraded, null, sold, Double.NaN);
+		assertEquals(0.5 * 805_000_000 + 0.15 * (800_000_000 + upgrades) + 0.35 * 708_000_000, v.total(), 1);
+		// ... but sold prices above the cheapest equal listing can't lift it past that listing.
+		v = withTwin.value(upgraded, null, new PriceBook.Sold(900_000_000, 900_000_000, 5, 20), Double.NaN);
+		assertEquals(805_000_000, v.total(), 0.001);
+		// Few sales count for less.
+		v = withTwin.value(upgraded, null, new PriceBook.Sold(Double.NaN, 700_000_000, 0, 5), Double.NaN);
+		assertEquals((0.5 * 805_000_000 + 0.15 * (800_000_000 + upgrades) + 0.175 * 700_000_000) / 0.825, v.total(), 1);
+
+		// Nothing listed at all: go by what it sold for.
+		PriceBook empty = book(List.of());
+		assertEquals(708_000_000, empty.value(plain("HYPERION"), null, sold, Double.NaN).total(), 0.001);
+
+		// Looking at a listing in the auction house: its own entry (same price, same upgrades) is skipped.
+		assertEquals(820_000_000, plainOnly.value(plain("HYPERION"), null, null, 800_000_000).total(), 0.001);
+		assertEquals(800_000_000, plainOnly.value(plain("HYPERION"), null, null, 123).total(), 0.001);
+	}
+
+	@Test
 	void salesHistoryStats() {
-		java.time.LocalDate today = java.time.LocalDate.of(2026, 12, 17);
-		StringBuilder json = new StringBuilder("[");
-		// 30 calm days at ~100M, with a wild last week
-		for (int i = 30; i >= 1; i--) {
-			double avg = i > 7 ? 100e6 * (1 + 0.01 * (i % 2)) : (i % 2 == 0 ? 100e6 : 220e6);
-			json.append("{\"min\":1,\"max\":9e9,\"avg\":").append(avg).append(",\"volume\":10,\"time\":\"")
-					.append(today.minusDays(i)).append("T00:00:00\"},");
+		long hour = 3_600_000L, day = 24 * hour;
+		long now = java.time.LocalDateTime.of(2026, 12, 17, 12, 0).toInstant(java.time.ZoneOffset.UTC).toEpochMilli();
+		long midnight = now - 12 * hour;
+		// Daily points: 100M a month ago, 10 sales a day.
+		StringBuilder month = new StringBuilder("[");
+		for (int i = 30; i >= 0; i--) {
+			month.append("{\"min\":1,\"max\":9e9,\"avg\":").append(i >= 28 ? 100e6 : 115e6).append(",\"volume\":10,\"time\":\"")
+					.append(java.time.Instant.ofEpochMilli(midnight - i * day).toString().replace("Z", "")).append("\"},");
 		}
-		json.append("{\"min\":1,\"max\":9e9,\"avg\":5e9,\"volume\":3,\"time\":\"").append(today).append("T00:00:00\"}]");
-		SalesHistory.Stats s = SalesHistory.compute(json.toString(), today);
+		month.setLength(month.length() - 1);
+		month.append("]");
+		// Hourly points: 80M a week ago, 110M yesterday, 121M in the last 24 hours.
+		StringBuilder week = new StringBuilder("[");
+		for (int h = 160; h >= 0; h--) {
+			double avg = h < 24 ? 121e6 : h < 48 ? 110e6 : h >= 144 ? 80e6 : 95e6;
+			week.append("{\"min\":1,\"max\":9e9,\"avg\":").append(avg).append(",\"volume\":2,\"time\":\"")
+					.append(java.time.Instant.ofEpochMilli(now - h * hour).toString().replace("Z", "")).append("\"},");
+		}
+		week.setLength(week.length() - 1);
+		week.append("]");
+		List<SalesHistory.Point> monthPoints = SalesHistory.parse(month.toString());
+		SalesHistory.Stats s = SalesHistory.compute(monthPoints, SalesHistory.parse(week.toString()), now);
 		assertTrue(s.found());
-		assertEquals(303, s.soldMonth());
-		assertTrue(s.weekScore() >= 8, "wild week: " + s.weekScore());
-		assertTrue(s.monthScore() < s.weekScore(), "month calmer than week");
-		assertTrue(s.recentSpike());
+		assertEquals(310, s.soldMonth());
+		assertEquals(0.10, s.dayChange(), 1e-6);          // 110M -> 121M
+		assertEquals(121.0 / 80 - 1, s.weekChange(), 1e-6);
+		assertEquals(0.21, s.monthChange(), 1e-6);        // 100M -> 121M
 
-		assertEquals(1, SalesHistory.score(0.01));
-		assertEquals(2, SalesHistory.score(0.056)); // Hyperion-like
-		assertEquals(7, SalesHistory.score(0.4));
-		assertEquals(10, SalesHistory.score(2.0));
-		assertEquals(0, SalesHistory.score(SalesHistory.volatility(List.of(1.0, 2.0))));
-		assertEquals(0.0, SalesHistory.volatility(List.of(5.0, 5.0, 5.0, 5.0)), 1e-9);
+		// Without the hourly data the day change is unknown and the rest comes from the daily points.
+		s = SalesHistory.compute(monthPoints, List.of(), now);
+		assertTrue(Double.isNaN(s.dayChange()));
+		assertEquals(0.0, s.weekChange(), 1e-6);
+		assertEquals(0.15, s.monthChange(), 1e-6);
+		assertFalse(SalesHistory.compute(SalesHistory.parse("{\"slug\":\"item_not_found\"}"), List.of(), now).found());
 
-		assertEquals("https://sky.coflnet.com/api/item/price/PET_TIGER/history/month?Rarity=LEGENDARY", SalesHistory.url("PET_TIGER_LEGENDARY"));
-		assertEquals("https://sky.coflnet.com/api/item/price/HYPERION/history/month", SalesHistory.url("HYPERION"));
-		assertFalse(SalesHistory.compute("{\"slug\":\"item_not_found\"}", today).found());
+		PriceBook.Sold sold = SalesHistory.computeSold(monthPoints, now);
+		assertEquals(310, sold.monthCount());
+		assertEquals(80, sold.weekCount());
+		assertEquals(115e6, sold.weekAvg(), 1);
+		assertEquals((3 * 100e6 + 28 * 115e6) / 31, sold.monthAvg(), 1);
+
+		String api = "https://sky.coflnet.com/api/item/price/";
+		assertEquals(api + "PET_TIGER/history/month?Rarity=LEGENDARY", SalesHistory.url("PET_TIGER_LEGENDARY", "month", ""));
+		assertEquals(api + "HYPERION/history/week", SalesHistory.url("HYPERION", "week", ""));
+		// Comparable sales: same recombobulator, stars, scrolls and ultimate enchantment.
+		Map<String, Object> extra = new java.util.HashMap<>();
+		extra.put("id", "HYPERION");
+		extra.put("rarity_upgrades", 1);
+		extra.put("upgrade_level", 5);
+		extra.put("enchantments", Map.of("sharpness", 7, "ultimate_wise", 5));
+		extra.put("ability_scroll", List.of("WITHER_SHIELD_SCROLL", "IMPLOSION_SCROLL"));
+		ItemInfo hyp = ItemInfo.parse(extra, 1, "Hyperion");
+		assertEquals(api + "HYPERION/history/month?Recombobulated=true&Stars=5&AbilityScroll=IMPLOSION_SCROLL%20WITHER_SHIELD_SCROLL&ultimate_wise=5",
+				SalesHistory.soldUrl(hyp, true));
+		assertEquals(api + "HYPERION/history/month?Recombobulated=true&Stars=5&AbilityScroll=IMPLOSION_SCROLL%20WITHER_SHIELD_SCROLL",
+				SalesHistory.soldUrl(hyp, false));
+		assertEquals(api + "HYPERION/history/month?Recombobulated=false&Stars=0&AbilityScroll=None", SalesHistory.soldUrl(plain("HYPERION"), true));
+		assertEquals(api + "ASPECT_OF_THE_END/history/month?Recombobulated=false&Stars=0", SalesHistory.soldUrl(plain("ASPECT_OF_THE_END"), true));
+		assertEquals(api + "PET_TIGER/history/month?Rarity=LEGENDARY&PetLevel=100",
+				SalesHistory.soldUrl(new ItemInfo("PET_TIGER_LEGENDARY", 1, 100, false, 0, "", List.of()), true));
+		assertEquals(api + "PET_TIGER/history/month?Rarity=LEGENDARY&PetLevel=62-82",
+				SalesHistory.soldUrl(new ItemInfo("PET_TIGER_LEGENDARY", 1, 72, false, 0, "", List.of()), true));
 	}
 }

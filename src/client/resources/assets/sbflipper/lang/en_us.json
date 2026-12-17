@@ -1,4 +1,5 @@
 {
-	"key.sbflipper.menu": "Open SkyBlock Flipper menu",
-	"key.category.sbflipper.main": "SkyBlock Flipper"
+  "key.sbflipper.menu": "Open SkyBlock Flipper menu",
+  "key.category.sbflipper.main": "SkyBlock Flipper",
+  "key.sbflipper.openflip": "Open newest flip"
 }

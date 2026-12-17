@@ -31,8 +31,16 @@ public final class FlipFinder {
 
 	/** Checks one listing. Returns null if it is not a flip under these filters. */
 	public static Flip evaluate(Auctions.Listing l, PriceBook book, Filters f) {
+		return evaluate(l, book, f, null);
+	}
+
+	/**
+	 * @param history sold prices already in memory are used to sharpen the value (may be null)
+	 */
+	public static Flip evaluate(Auctions.Listing l, PriceBook book, Filters f, SalesHistory history) {
 		if (l.price() > f.budget()) return null;
-		PriceBook.Valuation v = book.value(l.info(), l.uuid());
+		PriceBook.Sold sold = history == null ? null : history.peekSold(l.info());
+		PriceBook.Valuation v = book.value(l.info(), l.uuid(), sold, Double.NaN);
 		if (v == null || !v.source().equals("AH") || v.base() <= 0) return null;
 		if (v.comparables() < f.minListings()) return null;
 		if (v.total() < f.minValue()) return null;
@@ -44,9 +52,13 @@ public final class FlipFinder {
 	}
 
 	public static List<Flip> find(PriceBook book, Filters f) {
+		return find(book, f, null);
+	}
+
+	public static List<Flip> find(PriceBook book, Filters f, SalesHistory history) {
 		List<Flip> flips = new ArrayList<>();
 		for (Auctions.Listing l : book.auctions().all()) {
-			Flip flip = evaluate(l, book, f);
+			Flip flip = evaluate(l, book, f, history);
 			if (flip != null) flips.add(flip);
 		}
 		flips.sort(Comparator.comparingDouble(Flip::profit).reversed());

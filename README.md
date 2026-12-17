@@ -4,9 +4,12 @@ A Fabric mod for **Minecraft 26.2** that helps you make coins on Hypixel SkyBloc
 
 - **Menu**: press **K** (or `/sbflip`) for every switch and drag sliders for the flip filters.
 - **Item values**: every item's description shows what it's worth. Hold Shift for the breakdown.
-- **Sales and volatility**: auction items also show how many sold in 30 days and how jumpy the price is.
-- **Live flipper**: `/sbflip live on` alerts you when a new underpriced auction appears. Click the alert to open it.
-- **Calculator**: a box on the inventory, trade, Bazaar and auction menus and price signs (`5m*3`, `(1.2b-950m)/4`), plus `/calc`.
+- **Sales and price change**: auction items also show how many sold in 30 days and how the price moved
+  over the last day, week and month.
+- **Auction page highlights**: while you browse the auction house, underpriced Buy It Now listings get a green frame.
+- **Live flipper**: `/sbflip live on` alerts you when a new underpriced auction appears. Click the alert,
+  or press **H**, to open it.
+- **Calculator**: a box at the middle right of the inventory, trade, Bazaar and auction menus and price signs (`5m*3`, `(1.2b-950m)/4`), plus `/calc`.
 - **FPS boost**: one switch for the fastest video settings.
 - `/sbflip crafts` and `/sbflip forge` show the most profitable crafts and forge recipes.
 - `/sbflip ah` lists the best BIN flips on the auction house right now.
@@ -62,7 +65,9 @@ To turn the chat notice off, set `"checkForUpdates": false` in `config/sbflipper
 | `/sbflip minprofit 200k` | Smallest flip profit in coins. |
 | `/sbflip minvalue 1m` | Smallest item value for a flip. |
 | `/sbflip minpercent 20` | Smallest flip profit as a percentage of the price. |
-| `/sbflip toggle values` / `calculator` / `sound` / `sold` / `volatility` | Turn a feature on or off. |
+| `/sbflip minsold 30` | Live alerts only for items that sold at least this many times in 30 days. `0` means any. |
+| The **H** key | Open the newest live flip (same as clicking its alert). Change it under Key Binds. |
+| `/sbflip toggle values` / `calculator` / `sound` / `sold` / `change` / `highlights` | Turn a feature on or off. |
 | `/sbflip settings` | Show your current settings. |
 | `/calc 5m*3` | Calculator in chat. |
 | `/sbflip refresh` | Throw away cached prices and recipes. |
@@ -82,34 +87,45 @@ Settings are saved in `.minecraft/config/sbflipper.json`.
 
 - **Bazaar items**: the Bazaar insta-sell price (the buy price is shown underneath).
 - **NPC-only items**: the NPC sell price. It is also used when an NPC pays more than the market.
-- **Auction items**: the lowest BIN of the same item, plus what its upgrades are worth: enchantments,
-  recombobulator, hot and fuming potato books, stars (essence and master stars), reforge stone, gemstones,
-  scrolls, drill parts, dyes, skins, pet items and more. Upgrades count for less than their full price where
-  buyers usually pay less (for example 85% for enchantments, 80% for a recombobulator).
-- **Pets**: the cheapest BIN of the same pet and rarity at the same level or higher.
+- **Auction items**: a mix of three signals (hold Shift on an item to see all three):
+  1. **Closest BIN.** Every Buy It Now listing of the same item is compared upgrade by upgrade:
+     recombobulator, enchantments (ultimate ones too), stars, hot and fuming potato books, gemstones,
+     scrolls, reforge stone, drill parts, dyes, skins, pet items and more. For each listing the mod takes its
+     price plus the cost of the upgrades it is missing; the lowest result wins. So a listing with the same
+     upgrades as your item beats "plain copy plus a pile of add-ons". Upgrades count for less than their
+     full price where buyers usually pay less (85% for enchantments, 80% for a recombobulator, and so on).
+  2. **Similar sold.** The week and month average of what comparable copies really sold for: same
+     recombobulator state, same star count, same wither blade scrolls, same ultimate enchantment, and for
+     pets a level range around your pet's level. This comes from Coflnet's sales history (see below).
+  3. **Plain BIN + upgrades.** The same sum SkyCrypt's networth uses: cheapest plain copy plus every
+     upgrade. SkyCrypt has no "price this one item" service, so the mod does the same sum itself.
+
+  The value is 50% closest BIN, up to 35% similar sold (less when only a few sold) and 15% plain BIN +
+  upgrades. It is never above the cheapest listing that has the same or better upgrades, because that
+  one sells before yours. If nothing is listed at all, the sold average is used.
+- **Pets**: only listings of the same pet and rarity at the same level or higher count.
 
 It is an estimate. Things it does not know about: attributes, cosmetic variants and how fast an item sells.
 
-### Sold in 30 days and volatility
+### Sold in 30 days and price change
 
-These two lines appear only on auction house items (not Bazaar or NPC items).
+These lines appear only on auction house items (not Bazaar or NPC items).
 
-- Hypixel's API only shows the last minute of sales, so the daily history comes from
+- Hypixel's API only shows the last minute of sales, so the sales history comes from
   [Coflnet's SkyBlock data](https://sky.coflnet.com/data). Thank you to Coflnet for the free API.
-  The mod asks for one item at a time, at most about once a second, and refreshes each item every 30 minutes.
+  The mod asks for one thing at a time, on average less than once a second, and keeps each answer for 30 minutes.
+  An item you hover costs three small lookups (month, week, and similar copies).
 - **Sold in 30 days** is the number of auctions of that item that sold in the last 30 days.
-- **Volatility** is shown as `(week, month)`. For each period the mod takes the average sale price of every day,
-  works out how much it changes from one day to the next (as a percentage, so a doubling and a halving count
-  the same), and takes the standard deviation of those changes. That number is mapped to a score:
+- **Price change** is shown as `(day, week, month)`: how far the average sale price is now from what it was
+  one day, one week and one month ago. Green means it went up since then, red means it went down. "Now" is
+  the average of the last 24 hours of sales. `?` means there were no sales to compare with.
 
-  | Typical daily move | up to 3% | 6% | 10% | 15% | 22% | 30% | 45% | 65% | 100% | more |
-  | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-  | Score | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
+### Auction page highlights
 
-  `?` means there were fewer than three days with sales. If the week scores at least 2 higher than the month,
-  the line says "spike this week": the price is moving far more than it usually does, which is what a
-  manipulation looks like. A high score in both just means the item is always jumpy. Items that sell with
-  very different upgrades (for example dungeon armour) score high because cheap and expensive copies mix.
+While any auction house page is open, each Buy It Now listing on it is priced as soon as it appears. Listings
+that pass your flip filters (min profit, min percent, min value, max price) get a green frame, and a line above
+the menu says how many there are. Hover a listing for "Flip: +profit (percent)". The listing is never compared
+with itself. This only marks what is already on your screen: you still click and buy yourself.
 
 ### FPS boost
 
@@ -122,13 +138,19 @@ mod such as Sodium, which Lunar Client already includes.
 
 A flip is a BIN auction priced below the item's value. Profit = value, minus AH fees for relisting
 (1%/2%/2.5% listing fee and the 1% claim tax above 1M), minus the price. The listing is never compared with
-itself, and at least 5 other copies must be listed (`flipMinListings` in the config file).
+itself, and at least 5 other copies must be listed (`flipMinListings` in the config file). The value is the
+same closest-BIN estimate as in item descriptions, so upgrades are counted.
 
 ### Live flipper speed
 
-Hypixel publishes new auctions once a minute, always on the first page. The mod re-reads that page within
-about a second of it changing, so alerts are as fast as the public API allows. Paid flipping services that
-run their own servers can still be a little faster.
+Hypixel publishes new auctions once a minute, always on the first page. Around the moment the next update
+is due the mod asks "has it changed?" four times a second (an unchanged answer is a few hundred bytes), so
+alerts arrive within about a quarter of a second of the public API showing the auction. Press **H** to open
+the newest alert without reaching for the mouse. Paid flipping services that see auctions before the public
+API does can still be faster.
+
+The **sells well** filter (`Min sold / 30 days` in the menu) holds an alert back unless the item sold that
+often in the last 30 days. The count is usually already in memory; for a new item it takes one quick lookup.
 
 ### Data use
 

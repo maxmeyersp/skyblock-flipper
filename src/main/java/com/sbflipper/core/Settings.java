@@ -21,6 +21,8 @@ public final class Settings {
 	public double flipMinPercent = 10;
 	/** How many other copies must be on the AH before a flip's price is trusted. */
 	public int flipMinListings = 5;
+	/** Live alerts only for items that sold at least this many times in the last 30 days (0 = any). */
+	public int flipMinSold = 0;
 	/** Smallest profit worth showing for a craft. */
 	public double craftMinProfit = 10_000;
 	/** How many lines each command prints. */
@@ -31,11 +33,13 @@ public final class Settings {
 	public boolean showValues = true;
 	/** Under the value: how many sold on the AH in the last 30 days (auction items only). */
 	public boolean showSold = true;
-	/** Under that: price volatility as (week, month), each 1-10 (auction items only). */
+	/** Under that: price change over the last (day, week, month) in percent (auction items only). */
 	public boolean showVolatility = true;
 	/** FPS boost: faster video settings. The old ones are kept in fpsBackup so they can be put back. */
 	public boolean fpsBoost = false;
 	public java.util.Map<String, String> fpsBackup = new java.util.HashMap<>();
+	/** While browsing the auction house, mark listings priced below their value. */
+	public boolean scanAuctions = true;
 	/** Show the calculator box on inventory and menu screens. */
 	public boolean calculator = true;
 	/** Watch for new underpriced auctions and alert me. */

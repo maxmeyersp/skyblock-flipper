@@ -72,6 +72,11 @@ public class SbFlipperClient implements ClientModInitializer {
 	private final TooltipValues tooltips = new TooltipValues();
 	private final SalesHistory history = new SalesHistory();
 	private KeyMapping menuKey;
+	private KeyMapping flipKey;
+	/** Live flips not opened yet, newest first, for the "open newest flip" key. */
+	private final java.util.concurrent.ConcurrentLinkedDeque<RecentFlip> recentFlips = new java.util.concurrent.ConcurrentLinkedDeque<>();
+
+	private record RecentFlip(FlipFinder.Flip flip, long at) {}
 	private volatile boolean openMenuNextTick;
 
 	/** Logs a problem once instead of every frame; a broken extra must never crash the game. */
@@ -84,6 +89,11 @@ public class SbFlipperClient implements ClientModInitializer {
 		return instance == null ? null : instance.market.book();
 	}
 
+	/** For the automated game test: how many listings the auction page scanner framed in the last frame. */
+	public static int markedListingsForTest() {
+		return AhScanner.lastMarked;
+	}
+
 	/** For the automated game test: opens the menu. */
 	public static void openMenuForTest() {
 		if (instance != null) instance.openMenuNextTick = true;
@@ -93,6 +103,12 @@ public class SbFlipperClient implements ClientModInitializer {
 		return updater.currentVersion();
 	}
 
+	/** The key currently bound to the menu or to "open newest flip", for display. */
+	String keyName(boolean flip) {
+		KeyMapping key = flip ? flipKey : menuKey;
+		return key == null || key.isUnbound() ? "(not set)" : key.getTranslatedKeyMessage().getString();
+	}
+
 	@Override
 	public void onInitializeClient() {
 		instance = this;
@@ -100,7 +116,7 @@ public class SbFlipperClient implements ClientModInitializer {
 		settings = Settings.load(config.resolve("sbflipper.json"));
 		String cacheOverride = System.getProperty("sbflipper.cacheDir");
 		Path cache = cacheOverride != null ? Path.of(cacheOverride) : config.resolve("sbflipper");
-		market = new MarketService(cache, settings, this::announceFlip);
+		market = new MarketService(cache, settings, this::announceFlip, history);
 		market.start();
 
 		ModContainer mod = FabricLoader.getInstance().getModContainer("sbflipper").orElseThrow();
@@ -133,15 +149,23 @@ public class SbFlipperClient implements ClientModInitializer {
 		});
 
 		CalculatorOverlay.register(settings, () -> openMenuNextTick = true);
+		AhScanner.register(settings, market::book, history);
 
 		// Menu: K by default (change it under Options > Controls > Key Binds), /sbflip, or the inventory button.
+		KeyMapping.Category category = KeyMapping.Category.register(Identifier.fromNamespaceAndPath("sbflipper", "main"));
 		menuKey = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.sbflipper.menu", InputConstants.Type.KEYSYM, 75 /* K */,
-				KeyMapping.Category.register(Identifier.fromNamespaceAndPath("sbflipper", "main"))));
+				category));
+		// One press opens the newest live flip, exactly like clicking its chat line.
+		flipKey = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.sbflipper.openflip", InputConstants.Type.KEYSYM, 72 /* H */,
+				category));
 		ClientTickEvents.END_CLIENT_TICK.register(client -> {
 			boolean open = openMenuNextTick;
 			openMenuNextTick = false;
 			while (menuKey.consumeClick()) open = true;
 			if (open && client.player != null) client.gui.setScreen(new SettingsScreen(this, settings));
+			boolean flip = false;
+			while (flipKey.consumeClick()) flip = true;
+			if (flip && client.player != null) openNewestFlip(client);
 		});
 	}
 
@@ -192,12 +216,20 @@ public class SbFlipperClient implements ClientModInitializer {
 							settings.save();
 							return showSettings();
 						})))
+				.then(literal("minsold")
+						.executes(c -> showSettings())
+						.then(argument("sales", IntegerArgumentType.integer(0, 100_000)).executes(c -> {
+							settings.flipMinSold = IntegerArgumentType.getInteger(c, "sales");
+							settings.save();
+							return showSettings();
+						})))
 				.then(literal("toggle")
 						.then(literal("values").executes(c -> toggle("values")))
 						.then(literal("calculator").executes(c -> toggle("calculator")))
 						.then(literal("sound").executes(c -> toggle("sound")))
 						.then(literal("sold").executes(c -> toggle("sold")))
-						.then(literal("volatility").executes(c -> toggle("volatility"))))
+						.then(literal("change").executes(c -> toggle("change")))
+						.then(literal("highlights").executes(c -> toggle("highlights"))))
 				.then(literal("settings").executes(c -> showSettings()))
 				.then(literal("update").executes(c -> {
 					installUpdate();
@@ -249,12 +281,13 @@ public class SbFlipperClient implements ClientModInitializer {
 		say(line("/sbflip crafts [n]", "most profitable crafts (bazaar & AH prices)"));
 		say(line("/sbflip forge [n]", "best Dwarven Forge recipes (hover for forge time)"));
 		say(line("/sbflip ah [n]", "auction house BIN flips; click one to open it"));
-		say(line("/sbflip live on|off", "alert me when a new underpriced auction appears"));
+		say(line("/sbflip live on|off", "alert me when a new underpriced auction appears (" + keyName(true) + " opens the newest)"));
 		say(line("/sbflip budget <coins>", "most to spend, e.g. 5m (0 = no limit)"));
 		say(line("/sbflip minprofit <coins>", "smallest flip profit, e.g. 200k"));
 		say(line("/sbflip minvalue <coins>", "smallest item value for flips, e.g. 1m"));
 		say(line("/sbflip minpercent <n>", "smallest flip profit in percent, e.g. 20"));
-		say(line("/sbflip toggle values|calculator|sound|sold|volatility", "turn a feature on or off"));
+		say(line("/sbflip minsold <n>", "live alerts only for items sold at least n times in 30 days"));
+		say(line("/sbflip toggle values|calculator|sound|sold|change|highlights", "turn a feature on or off"));
 		say(line("/sbflip fps on|off", "FPS boost: fastest video settings, off puts yours back"));
 		say(line("/sbflip settings", "show your current settings"));
 		say(line("/calc <sum>", "calculator, e.g. /calc 5m*3 (also a box on inventory screens)"));
@@ -311,7 +344,7 @@ public class SbFlipperClient implements ClientModInitializer {
 	private int flips(int count) {
 		say(prefix().append("Checking the auction house...").withStyle(ChatFormatting.GRAY));
 		market.fresh()
-				.thenApply(b -> FlipFinder.find(b, settings.flipFilters()))
+				.thenApply(b -> FlipFinder.find(b, settings.flipFilters(), history))
 				.whenComplete((flips, err) -> {
 					if (err != null) {
 						fail(err);
@@ -332,6 +365,8 @@ public class SbFlipperClient implements ClientModInitializer {
 
 	/** Called from the background thread when the live flipper spots a new underpriced auction. */
 	private void announceFlip(FlipFinder.Flip f) {
+		recentFlips.addFirst(new RecentFlip(f, System.currentTimeMillis()));
+		while (recentFlips.size() > 20) recentFlips.pollLast();
 		say(flipRow(Chat.text("[FLIP] ", ChatFormatting.GREEN, ChatFormatting.BOLD), f));
 		if (settings.liveSound) {
 			Minecraft mc = Minecraft.getInstance();
@@ -345,17 +380,44 @@ public class SbFlipperClient implements ClientModInitializer {
 		}
 	}
 
+	/**
+	 * Opens the newest live flip you haven't opened yet, as if you had clicked its chat line.
+	 * One key press sends one /viewauction; looking at the item and buying it stay up to you.
+	 */
+	private void openNewestFlip(Minecraft client) {
+		long now = System.currentTimeMillis();
+		RecentFlip recent;
+		while ((recent = recentFlips.pollFirst()) != null) {
+			if (now - recent.at() > 120_000) continue; // older than two minutes: almost certainly gone
+			client.player.connection.sendCommand("viewauction " + recent.flip().listing().uuid());
+			return;
+		}
+		say(prefix().append(Chat.text("No new flip to open.", ChatFormatting.GRAY)));
+	}
+
 	private static MutableComponent flipRow(MutableComponent start, FlipFinder.Flip f) {
 		PriceBook.Valuation v = f.valuation();
+		PriceBook.Estimate est = v.estimate();
 		boolean suspicious = f.margin() > 1.0;
 		MutableComponent hover = Chat.text(f.listing().name(), ChatFormatting.YELLOW)
 				.append(Chat.text("\nPrice: " + Coins.format(f.listing().price()), ChatFormatting.RED))
-				.append(Chat.text("\nEstimated value: " + Coins.format(f.value()), ChatFormatting.GOLD))
-				.append(Chat.text("\n  Lowest other BIN: " + Coins.format(v.base()) + " (" + v.comparables() + " listed)", ChatFormatting.GRAY));
+				.append(Chat.text("\nEstimated value: " + Coins.format(f.value()), ChatFormatting.GOLD));
+		if (est != null && !Double.isNaN(est.similar())) {
+			hover.append(Chat.text("\n  Closest other BIN: " + Coins.format(est.matchPrice())
+					+ (est.matchAdded() > 0 ? " + " + Coins.format(est.matchAdded()) + " missing upgrades" : ", same or better upgrades")
+					+ " (" + v.comparables() + " listed)", ChatFormatting.GRAY));
+		}
+		if (est != null && est.sold() != null && est.sold().monthCount() > 0) {
+			hover.append(Chat.text("\n  Similar sold: " + Coins.format(est.sold().monthAvg()) + " month average ("
+					+ est.sold().monthCount() + " sales)", ChatFormatting.GRAY));
+		}
+		if (est != null && !Double.isNaN(est.networth()) && !v.lines().isEmpty()) {
+			hover.append(Chat.text("\n  Plain BIN + upgrades: " + Coins.format(est.networth()), ChatFormatting.GRAY));
+		}
 		int shown = 0;
 		for (PriceBook.Line l : v.lines()) {
-			if (shown++ == 6) break;
-			hover.append(Chat.text("\n  + " + l.label() + ": " + Coins.format(l.coins()), ChatFormatting.GRAY));
+			if (shown++ == 5) break;
+			hover.append(Chat.text("\n    " + l.label() + ": " + Coins.format(l.coins()), ChatFormatting.DARK_GRAY));
 		}
 		hover.append(Chat.text("\nProfit after AH fees: " + Coins.format(f.profit()) + " (" + percent(f.margin()) + ")", ChatFormatting.GREEN));
 		if (suspicious) {
@@ -417,7 +479,8 @@ public class SbFlipperClient implements ClientModInitializer {
 			case "values" -> now = settings.showValues = !settings.showValues;
 			case "calculator" -> now = settings.calculator = !settings.calculator;
 			case "sold" -> now = settings.showSold = !settings.showSold;
-			case "volatility" -> now = settings.showVolatility = !settings.showVolatility;
+			case "change" -> now = settings.showVolatility = !settings.showVolatility;
+			case "highlights" -> now = settings.scanAuctions = !settings.scanAuctions;
 			default -> now = settings.liveSound = !settings.liveSound;
 		}
 		settings.save();
@@ -430,10 +493,12 @@ public class SbFlipperClient implements ClientModInitializer {
 				.append(Chat.text("budget " + (settings.flipBudget <= 0 ? "no limit" : Coins.format(settings.flipBudget))
 						+ ", min profit " + Coins.format(settings.flipMinProfit)
 						+ ", min value " + Coins.format(settings.flipMinValue)
-						+ ", min percent " + trimNumber(settings.flipMinPercent) + "%", ChatFormatting.GRAY)));
+						+ ", min percent " + trimNumber(settings.flipMinPercent) + "%"
+						+ ", min sold " + (settings.flipMinSold <= 0 ? "any" : settings.flipMinSold + " per 30 days"), ChatFormatting.GRAY)));
 		say(Chat.text(" Live alerts " + onOff(settings.liveFlips) + ", sound " + onOff(settings.liveSound)
 				+ ", item values " + onOff(settings.showValues) + ", sold " + onOff(settings.showSold)
-				+ ", volatility " + onOff(settings.showVolatility) + ", calculator " + onOff(settings.calculator)
+				+ ", price change " + onOff(settings.showVolatility) + ", AH highlights " + onOff(settings.scanAuctions)
+				+ ", calculator " + onOff(settings.calculator)
 				+ ", FPS boost " + onOff(settings.fpsBoost), ChatFormatting.GRAY));
 		return 1;
 	}

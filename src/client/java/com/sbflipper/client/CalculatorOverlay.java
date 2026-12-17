@@ -19,8 +19,8 @@ import net.minecraft.network.chat.Component;
 import java.util.Locale;
 
 /**
- * A calculator box in the top-left corner of the inventory, every chest-style menu (trade, Bazaar,
- * auction house, ...) and the sign screens where Hypixel asks you to type a price.
+ * A calculator box at the middle of the right edge of the inventory, every chest-style menu (trade,
+ * Bazaar, auction house, ...) and the sign screens where Hypixel asks you to type a price.
  * Click it, type a sum like "5m*3" and the answer shows underneath. Enter puts the answer in the box,
  * Escape (or clicking elsewhere) gives the keyboard back to the game.
  */
@@ -38,11 +38,11 @@ final class CalculatorOverlay {
 		ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
 			try {
 				boolean menu = screen instanceof AbstractContainerScreen<?>;
-				if (settings.calculator && (menu || screen instanceof AbstractSignEditScreen)) attach(screen);
+				if (settings.calculator && (menu || screen instanceof AbstractSignEditScreen)) attach(screen, width, height);
 				// The player's own inventory also gets a button for the mod's menu.
 				if (screen instanceof InventoryScreen) {
 					Screens.getWidgets(screen).add(Button.builder(Component.literal("SB Flipper"), b -> openMenu.run())
-							.bounds(settings.calculator ? 138 : 4, 2, 62, 20).build());
+							.bounds(4, 4, 62, 20).build());
 				}
 			} catch (Throwable t) {
 				SbFlipperClient.warnOnce("calculator", t);
@@ -50,18 +50,23 @@ final class CalculatorOverlay {
 		});
 	}
 
-	private static void attach(Screen screen) {
+	private static void attach(Screen screen, int width, int height) {
 		var font = Screens.getFont(screen);
-		EditBox box = new EditBox(font, 4, 4, 130, 16, Component.literal("Calculator"));
+		// Middle of the right edge. Menus are 176 wide and centred, so on a small window the box
+		// shrinks to stay clear of them.
+		int w = Math.max(70, Math.min(130, (width - 176) / 2 - 8));
+		int x = width - w - 4;
+		int y = height / 2 - 14;
+		EditBox box = new EditBox(font, x, y, w, 16, Component.literal("Calculator"));
 		box.setMaxLength(120);
 		box.setHint(Component.literal("Calc: 5m*3").withStyle(ChatFormatting.DARK_GRAY));
-		StringWidget answer = new StringWidget(4, 23, 260, 10, Component.empty(), font);
+		StringWidget answer = new StringWidget(x, y + 19, w, 10, Component.empty(), font);
 		box.setResponder(text -> {
 			lastText = text;
-			answer.setMessage(result(text));
+			answer.setMessage(fit(text, font, w));
 		});
 		box.setValue(lastText);
-		answer.setMessage(result(lastText));
+		answer.setMessage(fit(lastText, font, w));
 		Screens.getWidgets(screen).add(box);
 		Screens.getWidgets(screen).add(answer);
 
@@ -96,6 +101,17 @@ final class CalculatorOverlay {
 	private static void unfocus(Screen screen, EditBox box) {
 		box.setFocused(false);
 		if (screen.getFocused() == box) screen.setFocused(null);
+	}
+
+	/** The answer, shortened to "= 1.5M" when the long form doesn't fit under the box. */
+	private static Component fit(String text, net.minecraft.client.gui.Font font, int width) {
+		Component full = result(text);
+		if (font.width(full) <= width || text == null || text.isBlank()) return full;
+		try {
+			return Component.literal("= " + com.sbflipper.core.Coins.format(Calc.eval(text))).withStyle(ChatFormatting.GREEN);
+		} catch (IllegalArgumentException e) {
+			return full;
+		}
 	}
 
 	static Component result(String text) {

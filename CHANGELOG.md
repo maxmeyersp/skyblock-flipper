@@ -2,6 +2,18 @@
 
 Each `## <version>` section becomes the release notes shown in-game when that version comes out.
 
+## 0.5.0
+- Auction page highlights: while you browse the auction house, underpriced Buy It Now listings get a
+  green frame and their description shows "Flip: +profit". You still click and buy yourself.
+- Better values: an auction item is now compared with every listing of the same item, upgrade by upgrade,
+  and priced from the closest one, from what similar copies sold for this week and month, and from the
+  plain price plus upgrades. Hold Shift to see all three.
+- Price change replaces volatility: (day, week, month) in percent, green if the price went up, red if down.
+- Faster live flips: the mod now checks four times a second when new auctions are due. Press H to open
+  the newest flip. New "Min sold / 30 days" filter so alerts are for items that sell.
+- New menu: cleaner dark panel with switches and sliders.
+- Calculator moved to the middle right of the screen.
+
 ## 0.4.0
 - Menu: press K (or type /sbflip, or click "SB Flipper" in your inventory) for a menu with every switch
   and drag sliders for the flip filters.

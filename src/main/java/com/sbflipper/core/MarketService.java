@@ -28,7 +28,7 @@ import java.util.function.Consumer;
  *   <li>The whole auction house (about 45 pages, roughly 55 MB) is only re-read every 15 minutes.</li>
  *   <li>In between, new auctions always appear on page 0, so only that one page is re-read, the
  *       moment Hypixel publishes it (once a minute). Around the expected time it asks "has this
- *       changed?" once a second, which costs almost nothing until the answer is yes. Sold auctions
+ *       changed?" four times a second, which costs almost nothing until the answer is yes. Sold auctions
  *       are removed using Hypixel's "recently ended" list.</li>
  * </ul>
  * All state is touched from one background thread, never the game thread.
@@ -41,11 +41,15 @@ public final class MarketService {
 	private static final long BAZAAR_TTL = 60_000;
 	private static final int MAX_ALERTS_PER_UPDATE = 8;
 	private static final long STATIC_TTL = 24L * 60 * 60 * 1000;
+	/** While the new page is due: ask four times a second. If it is very late, ease off to once a second. */
+	private static final long FAST_PROBE_MS = 250;
+	private static final long FAST_PROBE_WINDOW = 20_000;
 
 	private final Http http = new Http();
 	private final Path cacheDir;
 	private final Settings settings;
 	private final Consumer<FlipFinder.Flip> onFlip;
+	private final SalesHistory history;
 	private final ScheduledExecutorService main = Executors.newSingleThreadScheduledExecutor(r -> daemon(r, "sbflipper-market"));
 	private final ExecutorService pool = Executors.newFixedThreadPool(6, r -> daemon(r, "sbflipper-net"));
 
@@ -65,9 +69,18 @@ public final class MarketService {
 	private long retryAfter;
 	private String pageZeroModified;
 	private long nextProbeAt;
+	private long probeDueAt;
 	private Set<String> seen = new HashSet<>();
 
 	public MarketService(Path cacheDir, Settings settings, Consumer<FlipFinder.Flip> onFlip) {
+		this(cacheDir, settings, onFlip, null);
+	}
+
+	/**
+	 * @param history sales history, used for the "sells well" filter and to sharpen values (may be null)
+	 */
+	public MarketService(Path cacheDir, Settings settings, Consumer<FlipFinder.Flip> onFlip, SalesHistory history) {
+		this.history = history;
 		this.cacheDir = cacheDir;
 		this.settings = settings;
 		this.onFlip = onFlip;
@@ -81,7 +94,7 @@ public final class MarketService {
 	}
 
 	public void start() {
-		main.scheduleWithFixedDelay(this::tick, 1000, 250, TimeUnit.MILLISECONDS);
+		main.scheduleWithFixedDelay(this::tick, 1000, 50, TimeUnit.MILLISECONDS);
 	}
 
 	/** Turn background updates on (while on Hypixel) or off. */
@@ -279,7 +292,7 @@ public final class MarketService {
 		auctions = new Auctions(all);
 		seen = nowSeen;
 		pageZeroModified = zero.lastModified();
-		nextProbeAt = System.currentTimeMillis() + Math.max(1000, (60 - zero.ageSeconds()) * 1000 - 500);
+		scheduleProbe(zero.ageSeconds());
 		return fresh;
 	}
 
@@ -290,7 +303,7 @@ public final class MarketService {
 		Http.Response r = http.get(AUCTIONS_URL + 0, pageZeroModified);
 		lastLiveCheck = now;
 		if (r.status() == 304) {
-			nextProbeAt = now + 1000;
+			nextProbeAt = now + (now - probeDueAt < FAST_PROBE_WINDOW ? FAST_PROBE_MS : 1000);
 			return;
 		}
 		if (r.status() != 200) throw new IOException("HTTP " + r.status() + " from auctions");
@@ -302,7 +315,7 @@ public final class MarketService {
 		if (settings.liveFlips) notifyFlips(fresh);
 
 		pageZeroModified = r.lastModified();
-		nextProbeAt = System.currentTimeMillis() + Math.max(1000, (60 - r.ageSeconds()) * 1000 - 500);
+		scheduleProbe(r.ageSeconds());
 		Set<String> ended = Set.of();
 		try {
 			ended = endedAuctions();
@@ -314,21 +327,39 @@ public final class MarketService {
 		}
 	}
 
+	/** The page is replaced once a minute: start asking half a second before the next one is due. */
+	private void scheduleProbe(long ageSeconds) {
+		probeDueAt = System.currentTimeMillis() + Math.max(1000, (60 - ageSeconds) * 1000 - 500);
+		nextProbeAt = probeDueAt;
+	}
+
 	private void notifyFlips(List<Auctions.Listing> fresh) {
 		PriceBook b = book;
 		FlipFinder.Filters filters = settings.flipFilters();
 		List<FlipFinder.Flip> flips = new ArrayList<>();
 		for (Auctions.Listing l : fresh) {
-			FlipFinder.Flip flip = FlipFinder.evaluate(l, b, filters);
+			FlipFinder.Flip flip = FlipFinder.evaluate(l, b, filters, history);
 			if (flip != null) flips.add(flip);
 		}
 		// Best first, and never flood the chat.
 		flips.sort((x, y) -> Double.compare(y.profit(), x.profit()));
+		int minSold = settings.flipMinSold;
 		for (FlipFinder.Flip flip : flips.subList(0, Math.min(MAX_ALERTS_PER_UPDATE, flips.size()))) {
-			try {
-				onFlip.accept(flip);
-			} catch (RuntimeException ignored) {
+			if (minSold > 0 && history != null) {
+				// "Sells well" filter: the sold count is usually in memory; if not, it is looked up first.
+				history.soldMonthAsync(flip.listing().priceKey()).completeOnTimeout(-1L, 6, TimeUnit.SECONDS).thenAccept(sold -> {
+					if (sold < 0 || sold >= minSold) alert(flip);
+				});
+			} else {
+				alert(flip);
 			}
+		}
+	}
+
+	private void alert(FlipFinder.Flip flip) {
+		try {
+			onFlip.accept(flip);
+		} catch (RuntimeException ignored) {
 		}
 	}
 
