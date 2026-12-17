@@ -78,6 +78,7 @@ public class SbFlipperClient implements ClientModInitializer {
 
 	private record RecentFlip(FlipFinder.Flip flip, long at) {}
 	private volatile boolean openMenuNextTick;
+	private volatile int openSection;
 
 	/** Logs a problem once instead of every frame; a broken extra must never crash the game. */
 	static void warnOnce(String what, Throwable t) {
@@ -94,9 +95,11 @@ public class SbFlipperClient implements ClientModInitializer {
 		return AhScanner.lastMarked;
 	}
 
-	/** For the automated game test: opens the menu. */
-	public static void openMenuForTest() {
-		if (instance != null) instance.openMenuNextTick = true;
+	/** For the automated game test: opens the menu (0 = main menu, 1 = $$$, 2 = QoL). */
+	public static void openMenuForTest(int section) {
+		if (instance == null) return;
+		instance.openSection = section;
+		instance.openMenuNextTick = true;
 	}
 
 	String version() {
@@ -112,6 +115,7 @@ public class SbFlipperClient implements ClientModInitializer {
 	@Override
 	public void onInitializeClient() {
 		instance = this;
+		com.sbflipper.client.qol.QolFeatures.init();
 		Path config = FabricLoader.getInstance().getConfigDir();
 		settings = Settings.load(config.resolve("sbflipper.json"));
 		String cacheOverride = System.getProperty("sbflipper.cacheDir");
@@ -162,7 +166,12 @@ public class SbFlipperClient implements ClientModInitializer {
 			boolean open = openMenuNextTick;
 			openMenuNextTick = false;
 			while (menuKey.consumeClick()) open = true;
-			if (open && client.player != null) client.gui.setScreen(new SettingsScreen(this, settings));
+			if (open && client.player != null) {
+				MainMenuScreen main = new MainMenuScreen(this, settings);
+				int section = openSection;
+				openSection = 0;
+				client.gui.setScreen(section == 1 ? new MoneyScreen(this, settings, main) : section == 2 ? new QolScreen(this, settings, main) : main);
+			}
 			boolean flip = false;
 			while (flipKey.consumeClick()) flip = true;
 			if (flip && client.player != null) openNewestFlip(client);
@@ -402,22 +411,17 @@ public class SbFlipperClient implements ClientModInitializer {
 		MutableComponent hover = Chat.text(f.listing().name(), ChatFormatting.YELLOW)
 				.append(Chat.text("\nPrice: " + Coins.format(f.listing().price()), ChatFormatting.RED))
 				.append(Chat.text("\nEstimated value: " + Coins.format(f.value()), ChatFormatting.GOLD));
-		if (est != null && !Double.isNaN(est.similar())) {
-			hover.append(Chat.text("\n  Closest other BIN: " + Coins.format(est.matchPrice())
-					+ (est.matchAdded() > 0 ? " + " + Coins.format(est.matchAdded()) + " missing upgrades" : ", same or better upgrades")
-					+ " (" + v.comparables() + " listed)", ChatFormatting.GRAY));
+		if (est != null && !Double.isNaN(est.lbin())) {
+			hover.append(Chat.text("\n  Lowest similar BIN: " + Coins.format(est.lbin()) + " (" + Math.round(est.lbinMatch() * 100)
+					+ "% match, " + est.lbinCount() + " listed)", ChatFormatting.GRAY));
 		}
-		if (est != null && est.sold() != null && est.sold().monthCount() > 0) {
-			hover.append(Chat.text("\n  Similar sold: " + Coins.format(est.sold().monthAvg()) + " month average ("
-					+ est.sold().monthCount() + " sales)", ChatFormatting.GRAY));
-		}
-		if (est != null && !Double.isNaN(est.networth()) && !v.lines().isEmpty()) {
-			hover.append(Chat.text("\n  Plain BIN + upgrades: " + Coins.format(est.networth()), ChatFormatting.GRAY));
-		}
-		int shown = 0;
-		for (PriceBook.Line l : v.lines()) {
-			if (shown++ == 5) break;
-			hover.append(Chat.text("\n    " + l.label() + ": " + Coins.format(l.coins()), ChatFormatting.DARK_GRAY));
+		if (est != null && !Double.isNaN(est.sold())) {
+			hover.append(Chat.text("\n  Similar sold: " + Coins.format(est.sold()) + " (avg of " + est.soldCount() + " sales, "
+					+ Math.round(est.soldMatch() * 100) + "% match)", ChatFormatting.GRAY));
+		} else if (est != null && est.soldTotal() < 0) {
+			hover.append(Chat.text("\n  Sold prices not checked yet", ChatFormatting.DARK_GRAY));
+		} else {
+			hover.append(Chat.text("\n  No similar sales in 30 days", ChatFormatting.DARK_GRAY));
 		}
 		hover.append(Chat.text("\nProfit after AH fees: " + Coins.format(f.profit()) + " (" + percent(f.margin()) + ")", ChatFormatting.GREEN));
 		if (suspicious) {

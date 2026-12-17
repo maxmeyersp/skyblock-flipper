@@ -2,6 +2,16 @@
 
 Each `## <version>` section becomes the release notes shown in-game when that version comes out.
 
+## 0.6.0
+- Values are now market prices, not craft cost: each auction item is priced from the average sold price
+  of the most similar copies sold in the last 30 days and from the lowest BIN of the most similar copies
+  listed now. Copies are compared upgrade by upgrade, and what each upgrade is really worth on an item
+  is learned from that item's own sales. Hold Shift to see both numbers and how close the match is.
+- Live flips are checked against real sold prices before the alert goes out.
+- New main menu (K or /sbflip): two sections side by side, $$$ for flipping and coins and QoL for look,
+  feel and performance, with Check for updates underneath.
+- QoL: item physics (Normal, Still or Physics), a swing speed slider and an FOV slider. FPS boost moved here.
+
 ## 0.5.0
 - Auction page highlights: while you browse the auction house, underpriced Buy It Now listings get a
   green frame and their description shows "Flip: +profit". You still click and buy yourself.

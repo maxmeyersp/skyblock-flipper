@@ -14,7 +14,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingDeque;
@@ -23,7 +22,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Auction house sales history: how many of an item sold, how its price moved over the last day,
- * week and month, and what copies with the same upgrades sold for.
+ * week and month, and the recent sales themselves (each with its upgrades), so an item can be priced
+ * from what copies like it really sold for.
  *
  * Hypixel's own API only shows the last minute of sales, so the history comes from Coflnet's free API
  * (https://sky.coflnet.com/data). Their terms ask for about one request a second, so lookups are
@@ -45,25 +45,25 @@ public final class SalesHistory {
 	record Point(long time, double avg, long volume) {}
 
 	/**
-	 * @param points    the history, oldest first (empty if the lookup failed)
-	 * @param found     the item exists and the filters were accepted
-	 * @param badFilter Coflnet did not know one of the filters for this item
+	 * @param points the price history, oldest first (empty if the lookup failed or this is a sales lookup)
+	 * @param sales  for a sales lookup: the item's recent sales, grouped by price key (pets: one per rarity)
+	 * @param found  the item exists
 	 */
-	private record Entry(List<Point> points, boolean found, boolean badFilter, long fetched, long expires) {}
+	private record Entry(List<Point> points, Map<String, List<PriceBook.Sale>> sales, boolean found, long fetched, long expires) {}
 
 	private static final String API = "https://sky.coflnet.com/api/item/price/";
+	private static final String SOLD_API = "https://sky.coflnet.com/api/auctions/tag/";
+	/** How many of an item's most recent sales are read (about 150 KB for a busy item). */
+	private static final int SALES_PER_ITEM = 400;
 	private static final long OK_TTL = 30 * 60_000L;
 	private static final long MISSING_TTL = 12 * 60 * 60_000L;
 	private static final long ERROR_TTL = 5 * 60_000L;
-	/** A sold count this old is still good enough for the "sells well" filter. */
-	private static final long COUNT_TTL = 6 * 60 * 60_000L;
 	/** On average one request every 1.2 seconds, but a short burst of a few is allowed. */
 	private static final long REFILL_MS = 1200;
-	private static final int BURST = 4;
+	private static final int BURST = 5;
 	private static final int MAX_QUEUE = 12;
 	private static final long HOUR = 3_600_000L, DAY = 24 * HOUR;
-	private static final Set<String> WITHER_BLADES = Set.of("HYPERION", "ASTRAEA", "SCYLLA", "VALKYRIE", "NECRON_BLADE");
-	private static final Set<String> BLADE_SCROLLS = Set.of("IMPLOSION_SCROLL", "SHADOW_WARP_SCROLL", "WITHER_SHIELD_SCROLL");
+	private static final Set<String> GEM_QUALITIES = Set.of("ROUGH", "FLAWED", "FINE", "FLAWLESS", "PERFECT");
 
 	private final Http http = new Http();
 	private final Map<String, Entry> cache = new ConcurrentHashMap<>();
@@ -94,51 +94,58 @@ public final class SalesHistory {
 	}
 
 	/**
-	 * What copies like this one (same recombobulator, stars, scrolls, ultimate enchantment, pet level range)
-	 * sold for over the last week and month. Null while loading or if there is nothing to go by.
+	 * The item's recent sales (up to the last 400, each with its upgrades), or null while they are still
+	 * being looked up (the lookup starts in the background) or if there are none on record.
 	 */
-	public PriceBook.Sold sold(ItemInfo info) {
-		return sold(info, true);
+	public List<PriceBook.Sale> sales(ItemInfo info) {
+		return salesOf(fetch(salesUrl(info.key()), true), info.key());
 	}
 
-	/** Like {@link #sold} but only answers from memory and never starts a lookup. */
-	public PriceBook.Sold peekSold(ItemInfo info) {
-		return sold(info, false);
+	/** Like {@link #sales} but only answers from memory and never starts a lookup. */
+	public List<PriceBook.Sale> peekSales(ItemInfo info) {
+		return salesOf(fetch(salesUrl(info.key()), false), info.key());
 	}
 
-	private PriceBook.Sold sold(ItemInfo info, boolean request) {
-		if (info.count() > 1) return null;
-		String url = soldUrl(info, true);
-		Entry e = fetch(url, request);
-		if (e != null && e.badFilter()) {
-			// This item has no such enchantment filter: ask again with only the general ones.
-			String simple = soldUrl(info, false);
-			e = simple.equals(url) ? null : fetch(simple, request);
-		}
-		if (e == null || !e.found()) return null;
-		return computeSold(e.points(), System.currentTimeMillis());
+	/** True once the sales lookup for this item has an answer (even "none on record"). */
+	public boolean salesKnown(ItemInfo info) {
+		return cache.get(salesUrl(info.key())) != null;
 	}
 
 	/**
-	 * How many sold in the last 30 days, for the live flipper's "sells well" filter. Answers at once
-	 * when known, otherwise jumps the queue. A failed lookup answers -1.
+	 * For the live flipper: the item's recent sales, answered at once when in memory, otherwise the
+	 * lookup jumps the queue. Answers null if the lookup failed or the item is unknown.
 	 */
-	public CompletableFuture<Long> soldMonthAsync(String priceKey) {
-		String url = url(priceKey, "month", "");
+	public CompletableFuture<List<PriceBook.Sale>> salesAsync(ItemInfo info) {
+		String url = salesUrl(info.key());
 		Entry e = cache.get(url);
-		long now = System.currentTimeMillis();
-		if (e != null && (now < e.expires() || (e.found() && now - e.fetched() < COUNT_TTL))) {
-			return CompletableFuture.completedFuture(count(e, now));
+		if (e != null && System.currentTimeMillis() < e.expires()) {
+			return CompletableFuture.completedFuture(salesOf(e, info.key()));
 		}
 		CompletableFuture<Entry> waiter = new CompletableFuture<>();
 		waiters.computeIfAbsent(url, k -> new java.util.concurrent.CopyOnWriteArrayList<>()).add(waiter);
 		enqueue(url);
-		return waiter.thenApply(entry -> count(entry, System.currentTimeMillis()));
+		return waiter.thenApply(entry -> salesOf(entry, info.key()));
 	}
 
-	private static long count(Entry e, long now) {
-		if (!e.found()) return e.points().isEmpty() && e.expires() - e.fetched() <= ERROR_TTL ? -1 : 0;
-		return compute(e.points(), List.of(), now).soldMonth();
+	private static List<PriceBook.Sale> salesOf(Entry e, String priceKey) {
+		if (e == null || !e.found()) return null;
+		return e.sales().getOrDefault(priceKey, List.of());
+	}
+
+	/**
+	 * Roughly how many sold in the last 30 days, judged from the recent sales list. A busy item's list
+	 * holds only its newest sales, so its count is scaled up from the days the list covers.
+	 */
+	public static long soldPerMonth(List<PriceBook.Sale> sales, long now) {
+		long month = 30L * DAY, oldest = now, n = 0;
+		for (PriceBook.Sale s : sales) {
+			if (s.end() < now - month) continue;
+			n++;
+			oldest = Math.min(oldest, s.end());
+		}
+		if (sales.size() < SALES_PER_ITEM - 20 || n == 0) return n; // the list holds everything on record
+		long span = Math.max(HOUR, now - oldest);
+		return Math.max(n, Math.round(n * (double) month / span));
 	}
 
 	private Entry fetch(String url, boolean request) {
@@ -171,23 +178,24 @@ public final class SalesHistory {
 					Http.Response r = http.get(url, null);
 					now = System.currentTimeMillis();
 					if (r.status() == 200) {
-						entry = new Entry(parse(r.body()), true, false, now, now + OK_TTL);
+						boolean sales = url.startsWith(SOLD_API);
+						entry = new Entry(sales ? List.of() : parse(r.body()), sales ? parseSales(r.body()) : Map.of(), true, now, now + OK_TTL);
 					} else if (r.status() == 429) {
 						tokens = -25; // asked to slow down: about half a minute of silence
-						entry = new Entry(List.of(), false, false, now, now + 60_000);
+						entry = new Entry(List.of(), Map.of(), false, now, now + 60_000);
 					} else if (r.status() == 400 || r.status() == 404) {
-						boolean badFilter = r.body() != null && r.body().contains("unknown_filter");
-						entry = new Entry(List.of(), false, badFilter, now, now + MISSING_TTL);
+						entry = new Entry(List.of(), Map.of(), false, now, now + MISSING_TTL);
 					} else {
-						entry = new Entry(List.of(), false, false, now, now + ERROR_TTL);
+						entry = new Entry(List.of(), Map.of(), false, now, now + ERROR_TTL);
 					}
 				} catch (Exception e) {
-					entry = new Entry(List.of(), false, false, now, now + ERROR_TTL);
+					entry = new Entry(List.of(), Map.of(), false, now, now + ERROR_TTL);
 				}
 				Entry old = cache.get(url);
 				// Keep good old numbers if the refresh failed.
 				if (entry.found() || old == null || !old.found()) cache.put(url, entry);
-				else cache.put(url, new Entry(old.points(), true, false, old.fetched(), entry.expires()));
+				else cache.put(url, new Entry(old.points(), old.sales(), true, old.fetched(), entry.expires()));
+				if (cache.size() > 600) trim();
 				version.incrementAndGet();
 				List<CompletableFuture<Entry>> waiting = waiters.remove(url);
 				if (waiting != null) for (CompletableFuture<Entry> w : waiting) w.complete(cache.get(url));
@@ -209,20 +217,32 @@ public final class SalesHistory {
 		}
 	}
 
+	/** Memory is not endless: when a lot of items have been looked up, forget the stale ones. */
+	private void trim() {
+		long now = System.currentTimeMillis();
+		cache.entrySet().removeIf(e -> now >= e.getValue().expires());
+	}
+
 	/** Coflnet names pets PET_TYPE and takes the rarity as a filter. */
 	static String url(String priceKey, String span, String extraQuery) {
-		String tag = priceKey;
-		String query = "";
-		if (priceKey.startsWith("PET_") && !priceKey.startsWith("PET_SKIN_") && !priceKey.startsWith("PET_ITEM_")) {
-			int cut = priceKey.lastIndexOf('_');
-			String tier = priceKey.substring(cut + 1);
-			if (List.of(ItemKeys.PET_TIERS).contains(tier)) {
-				tag = priceKey.substring(0, cut);
-				query = "Rarity=" + tier;
-			}
-		}
+		String tag = tag(priceKey);
+		String query = tag.equals(priceKey) ? "" : "Rarity=" + priceKey.substring(tag.length() + 1);
 		if (!extraQuery.isEmpty()) query = query.isEmpty() ? extraQuery : query + "&" + extraQuery;
 		return API + enc(tag) + "/history/" + span + (query.isEmpty() ? "" : "?" + query);
+	}
+
+	/** The recent sales of an item. For pets one lookup covers every rarity of that pet. */
+	static String salesUrl(String priceKey) {
+		return SOLD_API + enc(tag(priceKey)) + "/sold?page=0&pageSize=" + SALES_PER_ITEM;
+	}
+
+	/** Our price key without the pet rarity: PET_TIGER_LEGENDARY -> PET_TIGER. */
+	private static String tag(String priceKey) {
+		if (priceKey.startsWith("PET_") && !priceKey.startsWith("PET_SKIN_") && !priceKey.startsWith("PET_ITEM_")) {
+			int cut = priceKey.lastIndexOf('_');
+			if (List.of(ItemKeys.PET_TIERS).contains(priceKey.substring(cut + 1))) return priceKey.substring(0, cut);
+		}
+		return priceKey;
 	}
 
 	private static String enc(String s) {
@@ -230,37 +250,96 @@ public final class SalesHistory {
 	}
 
 	/**
-	 * The month history of copies like this one. The filters used are the ones that move the price most
-	 * and that Coflnet knows for every item: recombobulated or not, the star count, wither blade scrolls,
-	 * the ultimate enchantment, and for pets a level range around this pet's level.
+	 * Reads Coflnet's list of sold auctions. Each one is turned back into the same item description the
+	 * rest of the mod uses, so a sold copy can be compared with yours upgrade by upgrade.
 	 */
-	static String soldUrl(ItemInfo info, boolean withEnchant) {
-		String key = info.key();
-		if (info.isPet()) {
-			int lvl = info.petLevel();
-			String range;
-			if (lvl == 100 || lvl >= 200) range = String.valueOf(Math.min(lvl, 200));
-			else range = Math.max(1, lvl - 10) + "-" + Math.min(lvl < 100 ? 99 : 199, lvl + 10);
-			return url(key, "month", "PetLevel=" + range);
+	static Map<String, List<PriceBook.Sale>> parseSales(String json) {
+		JsonElement root = JsonParser.parseString(json);
+		Map<String, List<PriceBook.Sale>> out = new java.util.HashMap<>();
+		if (!root.isJsonArray()) return out;
+		for (JsonElement el : root.getAsJsonArray()) {
+			try {
+				JsonObject a = el.getAsJsonObject();
+				double price = a.get("highestBidAmount").getAsDouble();
+				if (price <= 0) continue;
+				String name = a.has("itemName") && !a.get("itemName").isJsonNull() ? a.get("itemName").getAsString() : "";
+				int count = a.has("count") ? Math.max(1, a.get("count").getAsInt()) : 1;
+				ItemInfo info = ItemInfo.parse(extraOf(a, name), count, name);
+				if (info == null) continue;
+				long end = LocalDateTime.parse(a.get("end").getAsString().replace("Z", "")).toInstant(ZoneOffset.UTC).toEpochMilli();
+				String id = a.has("uuid") && !a.get("uuid").isJsonNull() ? a.get("uuid").getAsString() : String.valueOf(a.get("id"));
+				out.computeIfAbsent(info.key(), k -> new ArrayList<>()).add(new PriceBook.Sale(id, info, price / count, end));
+			} catch (RuntimeException ignored) {
+				// one unreadable sale doesn't spoil the rest
+			}
 		}
-		if (key.startsWith("ENCHANTMENT_") || key.contains("_RUNE_") || key.startsWith("PET_")) return url(key, "month", "");
-		StringBuilder q = new StringBuilder();
-		q.append("Recombobulated=").append(info.recomb());
-		q.append("&Stars=").append(Math.max(0, Math.min(10, info.stars())));
-		TreeSet<String> scrolls = new TreeSet<>();
-		String ultimate = null;
-		for (ItemInfo.Part part : info.parts()) {
-			if (BLADE_SCROLLS.contains(part.priceId())) scrolls.add(part.priceId());
-			if (part.priceId().startsWith("ENCHANTMENT_ULTIMATE_")) ultimate = part.priceId();
+		out.replaceAll((k, v) -> List.copyOf(v));
+		return out;
+	}
+
+	/** Rebuilds an item's SkyBlock data from Coflnet's flattened form. */
+	private static Map<String, Object> extraOf(JsonObject auction, String name) {
+		Map<String, Object> extra = new java.util.HashMap<>();
+		String tag = auction.get("tag").getAsString();
+		Map<String, Object> gems = new java.util.HashMap<>();
+		Map<String, Object> runes = new java.util.HashMap<>();
+		JsonObject flat = auction.has("flattenedNbt") && auction.get("flattenedNbt").isJsonObject() ? auction.getAsJsonObject("flattenedNbt") : new JsonObject();
+		for (Map.Entry<String, JsonElement> e : flat.entrySet()) {
+			if (!e.getValue().isJsonPrimitive()) continue;
+			String key = e.getKey(), value = e.getValue().getAsString();
+			if (key.equals("hpc")) {
+				extra.put("hot_potato_count", number(value));
+			} else if (key.equals("ability_scroll")) {
+				extra.put("ability_scroll", List.of(value.split(" ")));
+			} else if (key.startsWith("RUNE_")) {
+				runes.put(key.substring(5), number(value));
+			} else if (key.endsWith("_gem") || GEM_QUALITIES.contains(value)) {
+				gems.put(key, value);
+			} else if (!key.contains(".")) {
+				extra.put(key, number(value));
+			}
 		}
-		if (!scrolls.isEmpty()) q.append("&AbilityScroll=").append(enc(String.join(" ", scrolls)));
-		else if (WITHER_BLADES.contains(key)) q.append("&AbilityScroll=None");
-		if (withEnchant && ultimate != null) {
-			int cut = ultimate.lastIndexOf('_');
-			String name = ultimate.substring("ENCHANTMENT_".length(), cut).toLowerCase(Locale.ROOT);
-			q.append('&').append(enc(name)).append('=').append(enc(ultimate.substring(cut + 1)));
+		if (!gems.isEmpty()) extra.put("gems", gems);
+		if (!runes.isEmpty()) extra.put("runes", runes);
+		if (auction.has("enchantments") && auction.get("enchantments").isJsonArray()) {
+			Map<String, Object> enchants = new java.util.HashMap<>();
+			for (JsonElement en : auction.getAsJsonArray("enchantments")) {
+				JsonObject o = en.getAsJsonObject();
+				enchants.put(o.get("type").getAsString(), o.get("level").getAsInt());
+			}
+			if (!enchants.isEmpty()) extra.put("enchantments", enchants);
 		}
-		return url(key, "month", q.toString());
+		if (tag.startsWith("PET_") && flat.has("type") && flat.has("tier")) {
+			// Pets: the same petInfo text the game uses.
+			JsonObject pet = new JsonObject();
+			pet.addProperty("type", flat.get("type").getAsString());
+			pet.addProperty("tier", flat.get("tier").getAsString());
+			if (flat.has("heldItem")) pet.addProperty("heldItem", flat.get("heldItem").getAsString());
+			if (flat.has("skin")) pet.addProperty("skin", flat.get("skin").getAsString());
+			if (flat.has("candyUsed")) pet.addProperty("candyUsed", (int) Double.parseDouble(flat.get("candyUsed").getAsString()));
+			extra.put("id", "PET");
+			extra.put("petInfo", pet.toString());
+		} else {
+			extra.put("id", tag);
+			// The reforge is only in the name: its first word ("Fabled Hyperion"). Words that aren't a
+			// reforge are harmless, because only reforges with a stone are ever priced.
+			for (String word : name.split(" ")) {
+				String w = word.replaceAll("[^A-Za-z']", "");
+				if (w.isEmpty()) continue;
+				extra.put("modifier", w.toLowerCase(Locale.ROOT));
+				break;
+			}
+		}
+		return extra;
+	}
+
+	/** "5" -> 5, anything else stays text. */
+	private static Object number(String value) {
+		try {
+			return (int) Math.min(Integer.MAX_VALUE, Long.parseLong(value));
+		} catch (NumberFormatException e) {
+			return value;
+		}
 	}
 
 	/** Reads Coflnet's history points (min, max, avg, volume, time). */
@@ -295,17 +374,6 @@ public final class SalesHistory {
 		if (Double.isNaN(weekAgo)) weekAgo = average(month, now - 9 * DAY, now - 7 * DAY);
 		double monthAgo = average(month, now - 32 * DAY, now - 28 * DAY);
 		return new Stats(true, sold, change(dayAgo, current), change(weekAgo, current), change(monthAgo, current));
-	}
-
-	static PriceBook.Sold computeSold(List<Point> month, long now) {
-		long weekCount = 0, monthCount = 0;
-		for (Point p : month) {
-			if (p.avg() <= 0 || p.time() < now - 31 * DAY) continue;
-			monthCount += p.volume();
-			if (p.time() >= now - 8 * DAY) weekCount += p.volume();
-		}
-		return new PriceBook.Sold(average(month, now - 8 * DAY, now + DAY), average(month, now - 31 * DAY, now + DAY),
-				(int) Math.min(Integer.MAX_VALUE, weekCount), (int) Math.min(Integer.MAX_VALUE, monthCount));
 	}
 
 	/** Average sale price over points whose time is after {@code from} and up to {@code to}, weighted by sales. */

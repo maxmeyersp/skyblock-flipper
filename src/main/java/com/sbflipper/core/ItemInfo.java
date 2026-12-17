@@ -19,8 +19,15 @@ import java.util.regex.Pattern;
  * @param stars    dungeon / crimson stars
  * @param reforge  reforge name in lower case, or "" if none
  * @param parts    upgrades with a market price (enchants, potato books, gems, scrolls ...)
+ * @param traits   differences that change the price but have no price tag of their own, such as
+ *                 "shiny", a New Year Cake's year or what was paid for a Midas weapon
  */
-public record ItemInfo(String key, int count, int petLevel, boolean recomb, int stars, String reforge, List<Part> parts) {
+public record ItemInfo(String key, int count, int petLevel, boolean recomb, int stars, String reforge, List<Part> parts,
+		List<String> traits) {
+
+	public ItemInfo(String key, int count, int petLevel, boolean recomb, int stars, String reforge, List<Part> parts) {
+		this(key, count, petLevel, recomb, stars, reforge, parts, List.of());
+	}
 
 	/**
 	 * One priced upgrade.
@@ -62,6 +69,7 @@ public record ItemInfo(String key, int count, int petLevel, boolean recomb, int 
 	public static ItemInfo parse(Map<String, Object> extra, int count, String displayName) {
 		if (extra == null || !(extra.get("id") instanceof String id) || id.isEmpty()) return null;
 		List<Part> parts = new ArrayList<>();
+		List<String> traits = new ArrayList<>();
 		String key = id;
 		int petLevel = 0;
 
@@ -79,6 +87,9 @@ public record ItemInfo(String key, int count, int petLevel, boolean recomb, int 
 					if (pet.has("skin") && pet.get("skin").isJsonPrimitive()) {
 						String skin = pet.get("skin").getAsString();
 						parts.add(new Part("Skin: " + pretty(skin), "PET_SKIN_" + skin, 1, 0.8));
+					}
+					if (pet.has("candyUsed") && pet.get("candyUsed").isJsonPrimitive() && pet.get("candyUsed").getAsInt() > 0) {
+						traits.add("candied");
 					}
 				} catch (RuntimeException e) {
 					key = null;
@@ -175,9 +186,23 @@ public record ItemInfo(String key, int count, int petLevel, boolean recomb, int 
 			}
 		}
 
+		if (Nbt.intValue(extra.get("is_shiny"), 0) > 0) traits.add("shiny");
+		if (extra.get("winning_bid") instanceof Number bid && bid.doubleValue() > 0) traits.add("paid " + paidBand(bid.doubleValue()));
+		int cake = Nbt.intValue(extra.get("new_years_cake"), 0);
+		if (cake > 0) traits.add("year " + cake);
+		if (extra.get("party_hat_color") instanceof String color) traits.add("hat " + color);
+		if (extra.get("party_hat_emoji") instanceof String emoji) traits.add("emoji " + emoji);
+
 		int stars = Math.max(Nbt.intValue(extra.get("upgrade_level"), 0), Nbt.intValue(extra.get("dungeon_item_level"), 0));
 		String reforge = extra.get("modifier") instanceof String m ? m.toLowerCase(Locale.ROOT) : "";
-		return new ItemInfo(key, Math.max(1, count), petLevel, recomb, stars, reforge, List.copyOf(parts));
+		return new ItemInfo(key, Math.max(1, count), petLevel, recomb, stars, reforge, List.copyOf(parts), List.copyOf(traits));
+	}
+
+	/** Midas weapons are worth more the more was paid for them at the Dark Auction: group by rough amount. */
+	private static String paidBand(double coins) {
+		double[] steps = {10e6, 25e6, 50e6, 100e6, 250e6, 500e6, 1e9};
+		for (double step : steps) if (coins < step) return "under " + Coins.format(step);
+		return "1B or more";
 	}
 
 	private static void counted(List<Part> parts, Map<String, Object> extra, String field, String label, String id, double factor) {

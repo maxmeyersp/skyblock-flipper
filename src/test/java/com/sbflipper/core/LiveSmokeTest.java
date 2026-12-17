@@ -36,13 +36,49 @@ class LiveSmokeTest {
 		assertNotNull(book.data().reforgeStone("fabled"));
 
 		System.out.println("\nSample valuations:");
+		SalesHistory history = new SalesHistory();
 		ah.all().stream().filter(l -> l.info().parts().size() >= 4).limit(8).forEach(l -> {
-			PriceBook.Valuation v = book.value(l.info(), l.uuid());
+			List<PriceBook.Sale> sales = history.salesAsync(l.info()).join();
+			PriceBook.Valuation v = book.value(l.info(), l.uuid(), sales, Double.NaN);
 			if (v == null) return;
-			System.out.printf("  %-40s listed %8s  value %8s  base %8s (%d comps) %s%n", l.name(), Coins.format(l.price()),
-					Coins.format(v.total()), Coins.format(v.base()), v.comparables(),
-					v.lines().stream().limit(5).map(x -> x.label() + "=" + Coins.format(x.coins())).toList());
+			PriceBook.Estimate e = v.estimate();
+			System.out.printf("  %-40s listed %8s  value %8s | similar BIN %8s (%.0f%% match, %d listed) | sold %8s (%d sales, %.0f%% match, of %d) | cap %s rate %.2f%n",
+					l.name(), Coins.format(l.price()), Coins.format(v.total()), Coins.format(e.lbin()), e.lbinMatch() * 100, e.lbinCount(),
+					Coins.format(e.sold()), e.soldCount(), e.soldMatch() * 100, e.soldTotal(), Coins.format(e.cap()), e.upgradeRate());
 		});
+
+		// Accuracy check: price every recent sale of a few items as if it were unsold (from the other sales
+		// and the current listings) and compare with what it really sold for.
+		System.out.println("\nBacktest (median error against the real sold price):");
+		for (String key : List.of("HYPERION", "JUJU_SHORTBOW", "TERMINATOR", "PET_TIGER_LEGENDARY", "SHADOW_ASSASSIN_CHESTPLATE",
+				"ASPECT_OF_THE_VOID", "PET_GOLDEN_DRAGON_LEGENDARY", "WITHER_GOGGLES", "LIVID_DAGGER", "NECRON_CHESTPLATE")) {
+			List<PriceBook.Sale> sales = history.salesAsync(new ItemInfo(key, 1, key.startsWith("PET_") ? 1 : 0, false, 0, "", List.of())).join();
+			if (sales == null || sales.size() < 10) {
+				System.out.println("  " + key + ": too few sales (" + (sales == null ? "none" : sales.size()) + ")");
+				continue;
+			}
+			java.util.List<Double> errNew = new java.util.ArrayList<>(), errBin = new java.util.ArrayList<>(), errCraft = new java.util.ArrayList<>();
+			for (PriceBook.Sale s : sales.subList(0, Math.min(150, sales.size()))) {
+				java.util.List<PriceBook.Sale> others = new java.util.ArrayList<>(sales);
+				others.remove(s);
+				PriceBook.Valuation v = book.value(s.info(), null, others, Double.NaN);
+				PriceBook.Valuation onlyBin = book.value(s.info(), null, null, Double.NaN);
+				if (v == null || onlyBin == null || !v.source().equals("AH")) continue;
+				if (System.getenv("SBFLIP_DEBUG") != null && System.getenv("SBFLIP_DEBUG").contains(key) && errNew.size() < 25) {
+					PriceBook.Estimate e = v.estimate();
+					System.out.printf("    DBG real %8s value %8s | bin %8s (%.0f%%, %d) | sold %8s (%d, %.0f%%) | cap %8s rate %.2f | L%d %s %s%n",
+							Coins.format(s.price()), Coins.format(v.total()), Coins.format(e.lbin()), e.lbinMatch() * 100, e.lbinCount(),
+							Coins.format(e.sold()), e.soldCount(), e.soldMatch() * 100, Coins.format(e.cap()), e.upgradeRate(), s.info().petLevel(),
+							s.info().traits(), v.lines().stream().limit(4).map(x -> x.label() + "=" + Coins.format(x.coins())).toList());
+				}
+				errNew.add(Math.abs(v.total() - s.price()) / s.price());
+				errBin.add(Math.abs(onlyBin.total() - s.price()) / s.price());
+				double craft = v.base() + v.lines().stream().mapToDouble(PriceBook.Line::coins).sum();
+				errCraft.add(Math.abs(craft - s.price()) / s.price());
+			}
+			System.out.printf("  %-28s %3d sales | sold+BIN %4.1f%% | BIN only %4.1f%% | old plain+upgrades %4.1f%%%n", key, errNew.size(),
+					median(errNew) * 100, median(errBin) * 100, median(errCraft) * 100);
+		}
 
 		if ("1".equals(System.getenv("SBFLIP_WAIT"))) {
 			m.setActive(true);
@@ -72,5 +108,12 @@ class LiveSmokeTest {
 		flips.stream().limit(15).forEach(f -> System.out.printf("  %-35s %8s -> %8s  profit %8s  n=%d key=%s%n",
 				f.listing().name(), Coins.format(f.listing().price()), Coins.format(f.value()),
 				Coins.format(f.profit()), f.valuation().comparables(), f.listing().flipKey()));
+	}
+
+	private static double median(java.util.List<Double> values) {
+		if (values.isEmpty()) return Double.NaN;
+		java.util.List<Double> sorted = new java.util.ArrayList<>(values);
+		java.util.Collections.sort(sorted);
+		return sorted.get(sorted.size() / 2);
 	}
 }

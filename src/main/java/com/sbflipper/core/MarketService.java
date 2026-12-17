@@ -44,6 +44,8 @@ public final class MarketService {
 	/** While the new page is due: ask four times a second. If it is very late, ease off to once a second. */
 	private static final long FAST_PROBE_MS = 250;
 	private static final long FAST_PROBE_WINDOW = 20_000;
+	/** Longest a live alert waits for the item's sales before going out without them. */
+	private static final long SALES_WAIT_MS = 2500;
 
 	private final Http http = new Http();
 	private final Path cacheDir;
@@ -345,14 +347,22 @@ public final class MarketService {
 		flips.sort((x, y) -> Double.compare(y.profit(), x.profit()));
 		int minSold = settings.flipMinSold;
 		for (FlipFinder.Flip flip : flips.subList(0, Math.min(MAX_ALERTS_PER_UPDATE, flips.size()))) {
-			if (minSold > 0 && history != null) {
-				// "Sells well" filter: the sold count is usually in memory; if not, it is looked up first.
-				history.soldMonthAsync(flip.listing().priceKey()).completeOnTimeout(-1L, 6, TimeUnit.SECONDS).thenAccept(sold -> {
-					if (sold < 0 || sold >= minSold) alert(flip);
-				});
-			} else {
+			if (history == null) {
 				alert(flip);
+				continue;
 			}
+			// Before alerting, check the candidate against what copies like it really sold for. The sales
+			// are usually in memory; if not, one quick lookup. If that takes too long, alert anyway.
+			history.salesAsync(flip.listing().info()).completeOnTimeout(null, SALES_WAIT_MS, TimeUnit.MILLISECONDS).thenAccept(sales -> {
+				if (sales == null) {
+					alert(flip);
+					return;
+				}
+				if (minSold > 0 && SalesHistory.soldPerMonth(sales, System.currentTimeMillis()) < minSold) return;
+				PriceBook current = book;
+				FlipFinder.Flip checked = FlipFinder.evaluateWith(flip.listing(), current == null ? b : current, filters, sales);
+				if (checked != null) alert(checked);
+			});
 		}
 	}
 

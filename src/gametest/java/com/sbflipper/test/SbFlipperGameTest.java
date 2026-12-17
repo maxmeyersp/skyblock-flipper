@@ -55,7 +55,8 @@ public class SbFlipperGameTest implements FabricClientGameTest {
 			tips.forEach(t -> LOG.info("TOOLTIP {}", t));
 			require(tips.get(0).contains("Value:") && tips.get(0).contains("AH estimate"), "Hyperion should show an AH value: " + tips.get(0));
 			require(tips.get(1).contains("Bazaar sell") || tips.get(1).contains("NPC sell"), "Enchanted coal should show a Bazaar or NPC value: " + tips.get(1));
-			require(tips.get(2).contains("NPC sell"), "Cobblestone should show the NPC price: " + tips.get(2));
+			// Usually the NPC price (1 coin), unless the Bazaar happens to pay more at the moment
+			require(tips.get(2).contains("NPC sell") || tips.get(2).contains("Bazaar sell"), "Cobblestone should show an NPC or Bazaar price: " + tips.get(2));
 			require(tips.get(3).contains("Value:"), "Pet should show a value: " + tips.get(3));
 			require(!tips.get(4).contains("Value:"), "A plain stick has no SkyBlock value: " + tips.get(4));
 			require(tips.get(5).matches(".*Flip: \\+[\\d.]+[kMB] \\(\\d+%\\) after AH fees.*"), "A cheap listing should show the flip profit: " + tips.get(5));
@@ -85,13 +86,23 @@ public class SbFlipperGameTest implements FabricClientGameTest {
 			context.waitTicks(5);
 			require(context.computeOnClient(mc -> mc.options.entityShadows().get()) == shadowsBefore, "FPS boost off should restore settings");
 
-			// The menu
-			SbFlipperClient.openMenuForTest();
-			context.waitTicks(5);
-			require(context.computeOnClient(mc -> mc.gui.screen() != null && mc.gui.screen().getTitle().getString().equals("SkyBlock Flipper")), "Menu should open");
-			context.takeScreenshot("0-menu");
-			context.getInput().pressKey(KEY_ESCAPE);
-			context.waitTicks(2);
+			// The menu: main page with the two sections, then each section
+			String[] shots = {"0-menu-main", "0-menu-money", "0-menu-qol"};
+			for (int section = 0; section < 3; section++) {
+				SbFlipperClient.openMenuForTest(section);
+				context.waitTicks(5);
+				require(context.computeOnClient(mc -> mc.gui.screen() != null && mc.gui.screen().getTitle().getString().equals("SkyBlock Flipper")), "Menu should open");
+				context.takeScreenshot(shots[section]);
+				context.getInput().pressKey(KEY_ESCAPE);
+				context.waitTicks(2);
+				if (section > 0) {
+					// Escape on a section goes back to the main menu first
+					require(context.computeOnClient(mc -> mc.gui.screen() != null), "Escape on a section should return to the main menu");
+					context.getInput().pressKey(KEY_ESCAPE);
+					context.waitTicks(2);
+				}
+				require(context.computeOnClient(mc -> mc.gui.screen() == null), "Escape on the main menu should close it");
+			}
 
 			// Price sign: the calculator must take the typing, not the sign
 			world.getServer().runCommand("execute at @p run setblock ~ ~ ~1 oak_sign");

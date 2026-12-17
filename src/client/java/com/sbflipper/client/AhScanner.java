@@ -136,7 +136,7 @@ final class AhScanner {
 		if (data == null || data.isEmpty()) return none;
 		ItemInfo info = ItemInfo.parse(NbtConvert.toMap(data.copyTag()), stack.getCount(), stack.getHoverName().getString());
 		if (info == null) return none;
-		PriceBook.Valuation v = book.value(info, null, history.peekSold(info), listed.price());
+		PriceBook.Valuation v = book.value(info, null, history.peekSales(info), listed.price());
 		if (v == null || !v.source().equals("AH") || v.comparables() < f.minListings()) return none;
 		double profit = Fees.netFromBin(v.total()) - listed.price();
 		boolean passes = profit >= Math.max(1, f.minProfit()) && profit / listed.price() >= f.minMargin()

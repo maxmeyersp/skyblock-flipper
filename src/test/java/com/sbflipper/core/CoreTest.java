@@ -225,56 +225,140 @@ class CoreTest {
 		assertEquals("42", Calc.describe(42));
 	}
 
+	private static List<PriceBook.Sale> sales(ItemInfo info, double price, int n, int daysAgo) {
+		List<PriceBook.Sale> out = new java.util.ArrayList<>();
+		long end = System.currentTimeMillis() - daysAgo * 86_400_000L;
+		for (int i = 0; i < n; i++) out.add(new PriceBook.Sale("s" + info.hashCode() + "-" + price + "-" + i, info, price, end));
+		return out;
+	}
+
 	@Test
-	void valueUsesClosestListingSoldPricesAndNetworth() {
+	void valueComesFromTheMostSimilarListingsAndSales() {
 		Map<String, Object> extra = new java.util.HashMap<>();
 		extra.put("id", "HYPERION");
 		extra.put("rarity_upgrades", 1);
 		extra.put("enchantments", Map.of("sharpness", 7));
 		ItemInfo upgraded = ItemInfo.parse(extra, 1, "Hyperion");
+		ItemInfo plain = plain("HYPERION");
 		double upgrades = 6_000_000 * 0.8 + 20_000_000 * 0.85; // recomb + sharpness 7 = 21.8M
 
-		// Only plain copies listed: the closest one plus the missing upgrades.
-		PriceBook plainOnly = book(List.of(listing("a", plain("HYPERION"), 800_000_000), listing("b", plain("HYPERION"), 820_000_000)));
+		// Only plain copies listed: the closest one, corrected for the upgrades it lacks.
+		PriceBook plainOnly = book(List.of(listing("a", plain, 800_000_000), listing("b", plain, 820_000_000)));
 		PriceBook.Valuation v = plainOnly.value(upgraded);
 		assertEquals(800_000_000 + upgrades, v.total(), 0.001);
-		assertEquals(800_000_000, v.estimate().matchPrice(), 0.001);
-		assertEquals(upgrades, v.estimate().matchAdded(), 0.001);
+		assertEquals(800_000_000, v.estimate().lbinListed(), 0.001);
+		assertEquals(1 - upgrades / (800_000_000 + upgrades), v.estimate().lbinMatch(), 1e-9);
 		assertTrue(Double.isNaN(v.estimate().cap()));
+		assertEquals(-1, v.estimate().soldTotal());
 
-		// A copy with the same upgrades is listed for less than plain + upgrades: it sets the price.
-		PriceBook withTwin = book(List.of(listing("a", plain("HYPERION"), 800_000_000), listing("twin", upgraded, 805_000_000),
-				listing("b", plain("HYPERION"), 820_000_000)));
+		// A copy with the same upgrades is listed: it alone sets the lowest BIN, whatever plain + upgrades adds up to.
+		PriceBook withTwin = book(List.of(listing("a", plain, 800_000_000), listing("twin", upgraded, 905_000_000),
+				listing("b", plain, 820_000_000)));
 		v = withTwin.value(upgraded);
-		assertEquals(805_000_000, v.total(), 0.001);
-		assertEquals(805_000_000, v.estimate().matchPrice(), 0.001);
-		assertEquals(0, v.estimate().matchAdded(), 0.001);
-		assertEquals(800_000_000 + upgrades, v.estimate().networth(), 0.001);
-		// The plain copy is not dragged up by the upgraded one.
-		assertEquals(800_000_000, withTwin.value(plain("HYPERION")).total(), 0.001);
-		// A cheaper copy with MORE upgrades caps the plain one: nobody pays more for less.
-		PriceBook cheapTwin = book(List.of(listing("a", plain("HYPERION"), 800_000_000), listing("twin", upgraded, 790_000_000)));
-		assertEquals(790_000_000, cheapTwin.value(plain("HYPERION"), "a").total(), 0.001);
+		assertEquals(905_000_000, v.total(), 0.001);
+		assertEquals(1.0, v.estimate().lbinMatch(), 1e-9);
+		assertEquals(1, v.estimate().lbinCount());
+		// The plain copy is priced from the plain copies, not from the upgraded one.
+		assertEquals(800_000_000, withTwin.value(plain).total(), 0.001);
+		assertEquals(2, withTwin.value(plain).estimate().lbinCount());
 
-		// Similar copies sold for less than they are listed for: the value comes down.
-		PriceBook.Sold sold = new PriceBook.Sold(700_000_000, 720_000_000, 5, 20);
-		assertEquals(708_000_000, sold.price(), 0.001);
-		v = withTwin.value(upgraded, null, sold, Double.NaN);
-		assertEquals(0.5 * 805_000_000 + 0.15 * (800_000_000 + upgrades) + 0.35 * 708_000_000, v.total(), 1);
-		// ... but sold prices above the cheapest equal listing can't lift it past that listing.
-		v = withTwin.value(upgraded, null, new PriceBook.Sold(900_000_000, 900_000_000, 5, 20), Double.NaN);
-		assertEquals(805_000_000, v.total(), 0.001);
-		// Few sales count for less.
-		v = withTwin.value(upgraded, null, new PriceBook.Sold(Double.NaN, 700_000_000, 0, 5), Double.NaN);
-		assertEquals((0.5 * 805_000_000 + 0.15 * (800_000_000 + upgrades) + 0.175 * 700_000_000) / 0.825, v.total(), 1);
+		// Sold copies with the same upgrades: "sold" counts twice as much as "lowest BIN".
+		v = withTwin.value(upgraded, null, sales(upgraded, 700_000_000, 5, 1), Double.NaN);
+		assertEquals(700_000_000, v.estimate().sold(), 0.001);
+		assertEquals(5, v.estimate().soldCount());
+		assertEquals(1.0, v.estimate().soldMatch(), 1e-9);
+		assertEquals((2 * 700_000_000.0 + 905_000_000) / 3, v.total(), 1);
+		// Only two sales count for half as much.
+		v = withTwin.value(upgraded, null, sales(upgraded, 700_000_000, 2, 1), Double.NaN);
+		assertEquals((700_000_000 + 905_000_000) / 2.0, v.total(), 1);
+		// Sold above the cheapest equal listing: that listing is the ceiling.
+		v = withTwin.value(upgraded, null, sales(upgraded, 990_000_000, 5, 1), Double.NaN);
+		assertEquals(905_000_000, v.total(), 0.001);
+		// Gifts for a few coins, wild overpays and sales older than 30 days don't move the average.
+		List<PriceBook.Sale> messy = new java.util.ArrayList<>(sales(upgraded, 700_000_000, 6, 2));
+		messy.addAll(sales(upgraded, 1_000, 3, 1));
+		messy.addAll(sales(upgraded, 1_300_000_000, 1, 1));
+		messy.addAll(sales(upgraded, 400_000_000, 5, 45));
+		v = withTwin.value(upgraded, null, messy, Double.NaN);
+		assertEquals(700_000_000, v.estimate().sold(), 0.001);
+		// When copies with the same upgrades sold, sales of plain copies hardly count.
+		List<PriceBook.Sale> mixed = new java.util.ArrayList<>(sales(upgraded, 700_000_000, 5, 1));
+		mixed.addAll(sales(plain, 500_000_000, 5, 1));
+		v = withTwin.value(upgraded, null, mixed, Double.NaN);
+		assertEquals(700_000_000, v.estimate().sold(), 700_000_000 * 0.02);
+		assertEquals(5, v.estimate().soldCount());
+		// Only plain copies sold: their price, corrected for the upgrades, at a lower match.
+		v = plainOnly.value(upgraded, null, sales(plain, 650_000_000, 10, 1), Double.NaN);
+		assertEquals(650_000_000 + upgrades, v.estimate().sold(), 1);
+		assertTrue(v.estimate().soldMatch() < 1 && v.estimate().soldMatch() > 0.95);
 
 		// Nothing listed at all: go by what it sold for.
 		PriceBook empty = book(List.of());
-		assertEquals(708_000_000, empty.value(plain("HYPERION"), null, sold, Double.NaN).total(), 0.001);
+		assertEquals(700_000_000, empty.value(plain, null, sales(plain, 700_000_000, 5, 1), Double.NaN).total(), 0.001);
+		assertEquals(0, empty.value(plain, null, sales(plain, 700_000_000, 5, 1), Double.NaN).estimate().lbinCount());
 
 		// Looking at a listing in the auction house: its own entry (same price, same upgrades) is skipped.
-		assertEquals(820_000_000, plainOnly.value(plain("HYPERION"), null, null, 800_000_000).total(), 0.001);
-		assertEquals(800_000_000, plainOnly.value(plain("HYPERION"), null, null, 123).total(), 0.001);
+		assertEquals(820_000_000, plainOnly.value(plain, null, null, 800_000_000).total(), 0.001);
+		assertEquals(800_000_000, plainOnly.value(plain, null, null, 123).total(), 0.001);
+	}
+
+	@Test
+	void differencesWithoutAPriceTagStillSeparateCopies() {
+		ItemInfo normal = plain("WITHER_CHESTPLATE");
+		ItemInfo shiny = ItemInfo.parse(Map.of("id", "WITHER_CHESTPLATE", "is_shiny", 1), 1, "Wither Chestplate");
+		assertEquals(List.of("shiny"), shiny.traits());
+		PriceBook b = book(List.of(listing("a", normal, 100_000_000), listing("b", normal, 105_000_000), listing("c", shiny, 300_000_000)));
+		assertEquals(300_000_000, b.value(shiny, "x").total(), 0.001);
+		assertEquals(100_000_000, b.value(normal, "x").total(), 0.001);
+		assertEquals(List.of("paid under 100M"), ItemInfo.parse(Map.of("id", "MIDAS_SWORD", "winning_bid", 50_000_000), 1, "").traits());
+		assertEquals(List.of("year 12"), ItemInfo.parse(Map.of("id", "NEW_YEAR_CAKE", "new_years_cake", 12), 1, "").traits());
+	}
+
+	@Test
+	void upgradeRateIsLearnedFromSales() {
+		// Prices rise by 0.6 coins for every coin of upgrades.
+		List<double[]> points = new java.util.ArrayList<>();
+		for (int i = 0; i < 12; i++) points.add(new double[]{i * 10e6, 500e6 + 0.6 * i * 10e6});
+		assertEquals(0.6, PriceBook.slope(points), 1e-9);
+		assertTrue(Double.isNaN(PriceBook.slope(points.subList(0, 5))), "too few copies");
+		List<double[]> same = new java.util.ArrayList<>();
+		for (int i = 0; i < 12; i++) same.add(new double[]{5e6, 500e6 + i * 1e6});
+		assertTrue(Double.isNaN(PriceBook.slope(same)), "all copies have the same upgrades");
+
+		// With that rate, a difference of 21.8M in upgrades moves the price by 0.5 * 21.8M.
+		Map<String, Object> extra = new java.util.HashMap<>();
+		extra.put("id", "HYPERION");
+		extra.put("rarity_upgrades", 1);
+		extra.put("enchantments", Map.of("sharpness", 7));
+		ItemInfo upgraded = ItemInfo.parse(extra, 1, "Hyperion");
+		double upgrades = 6_000_000 * 0.8 + 20_000_000 * 0.85;
+		List<PriceBook.Sale> history = new java.util.ArrayList<>(sales(plain("HYPERION"), 200_000_000, 6, 3));
+		history.addAll(sales(upgraded, 200_000_000 + upgrades / 2, 6, 3));
+		PriceBook b = book(List.of(listing("a", plain("HYPERION"), 200_000_000), listing("b", plain("HYPERION"), 220_000_000)));
+		PriceBook.Valuation v = b.value(upgraded, null, history, Double.NaN);
+		assertEquals(0.5, v.estimate().upgradeRate(), 1e-6);
+		assertEquals(200_000_000 + upgrades / 2, v.estimate().lbin(), 1);
+		assertEquals(200_000_000 + upgrades / 2, v.total(), 1);
+	}
+
+	@Test
+	void marketLearnsWhatAnUpgradeIsWorthOnAnItem() {
+		// Aspect of the Void: the Etherwarp parts cost next to nothing here, but copies with it sell for 20M more.
+		ItemInfo plain = plain("ASPECT_OF_THE_VOID");
+		ItemInfo warp = ItemInfo.parse(Map.of("id", "ASPECT_OF_THE_VOID", "ethermerge", 1), 1, "Aspect of the Void");
+		List<PriceBook.Sale> history = new java.util.ArrayList<>(sales(plain, 6_000_000, 8, 2));
+		history.addAll(sales(warp, 26_000_000, 8, 2));
+		PriceBook b = book(List.of(listing("a", plain, 6_300_000), listing("b", plain, 6_400_000), listing("c", warp, 27_000_000)));
+		// Each kind is priced from its own kind.
+		assertEquals((2 * 26_000_000.0 + 27_000_000) / 3, b.value(warp, null, history, Double.NaN).total(), 1);
+		assertEquals((2 * 6_000_000.0 + 6_300_000) / 3, b.value(plain, null, history, Double.NaN).total(), 1);
+		// With no Etherwarp copy listed, a plain listing is corrected by the learned 20M, not by the parts' cost.
+		PriceBook onlyPlain = book(List.of(listing("a", plain, 6_300_000), listing("b", plain, 6_400_000)));
+		PriceBook.Valuation v = onlyPlain.value(warp, null, history, Double.NaN);
+		assertEquals(26_300_000, v.estimate().lbin(), 1);
+		assertTrue(v.estimate().lbinMatch() < 0.5, "a plain copy is a poor match for an Etherwarp one");
+		// A plain listing does not cap the Etherwarp copy: it is not "at least as good".
+		assertTrue(Double.isNaN(v.estimate().cap()));
 	}
 
 	@Test
@@ -314,32 +398,45 @@ class CoreTest {
 		assertEquals(0.15, s.monthChange(), 1e-6);
 		assertFalse(SalesHistory.compute(SalesHistory.parse("{\"slug\":\"item_not_found\"}"), List.of(), now).found());
 
-		PriceBook.Sold sold = SalesHistory.computeSold(monthPoints, now);
-		assertEquals(310, sold.monthCount());
-		assertEquals(80, sold.weekCount());
-		assertEquals(115e6, sold.weekAvg(), 1);
-		assertEquals((3 * 100e6 + 28 * 115e6) / 31, sold.monthAvg(), 1);
-
 		String api = "https://sky.coflnet.com/api/item/price/";
 		assertEquals(api + "PET_TIGER/history/month?Rarity=LEGENDARY", SalesHistory.url("PET_TIGER_LEGENDARY", "month", ""));
 		assertEquals(api + "HYPERION/history/week", SalesHistory.url("HYPERION", "week", ""));
-		// Comparable sales: same recombobulator, stars, scrolls and ultimate enchantment.
-		Map<String, Object> extra = new java.util.HashMap<>();
-		extra.put("id", "HYPERION");
-		extra.put("rarity_upgrades", 1);
-		extra.put("upgrade_level", 5);
-		extra.put("enchantments", Map.of("sharpness", 7, "ultimate_wise", 5));
-		extra.put("ability_scroll", List.of("WITHER_SHIELD_SCROLL", "IMPLOSION_SCROLL"));
-		ItemInfo hyp = ItemInfo.parse(extra, 1, "Hyperion");
-		assertEquals(api + "HYPERION/history/month?Recombobulated=true&Stars=5&AbilityScroll=IMPLOSION_SCROLL%20WITHER_SHIELD_SCROLL&ultimate_wise=5",
-				SalesHistory.soldUrl(hyp, true));
-		assertEquals(api + "HYPERION/history/month?Recombobulated=true&Stars=5&AbilityScroll=IMPLOSION_SCROLL%20WITHER_SHIELD_SCROLL",
-				SalesHistory.soldUrl(hyp, false));
-		assertEquals(api + "HYPERION/history/month?Recombobulated=false&Stars=0&AbilityScroll=None", SalesHistory.soldUrl(plain("HYPERION"), true));
-		assertEquals(api + "ASPECT_OF_THE_END/history/month?Recombobulated=false&Stars=0", SalesHistory.soldUrl(plain("ASPECT_OF_THE_END"), true));
-		assertEquals(api + "PET_TIGER/history/month?Rarity=LEGENDARY&PetLevel=100",
-				SalesHistory.soldUrl(new ItemInfo("PET_TIGER_LEGENDARY", 1, 100, false, 0, "", List.of()), true));
-		assertEquals(api + "PET_TIGER/history/month?Rarity=LEGENDARY&PetLevel=62-82",
-				SalesHistory.soldUrl(new ItemInfo("PET_TIGER_LEGENDARY", 1, 72, false, 0, "", List.of()), true));
+		assertEquals("https://sky.coflnet.com/api/auctions/tag/PET_TIGER/sold?page=0&pageSize=400", SalesHistory.salesUrl("PET_TIGER_LEGENDARY"));
+	}
+
+	@Test
+	void soldAuctionsAreReadBackIntoItems() {
+		String json = "[{\"id\":1,\"uuid\":\"abc\",\"tag\":\"HYPERION\",\"itemName\":\"Fabled Hyperion ✪✪✪✪✪\",\"startingBid\":605000000,"
+				+ "\"highestBidAmount\":605000000,\"start\":\"2026-12-16T22:32:45\",\"end\":\"2026-12-17T04:20:53\",\"bin\":true,\"count\":1,"
+				+ "\"enchantments\":[{\"type\":\"ultimate_wise\",\"level\":5},{\"type\":\"sharpness\",\"level\":7}],\"shortItemBytes\":null,"
+				+ "\"flattenedNbt\":{\"rarity_upgrades\":\"1\",\"hpc\":\"10\",\"COMBAT_0\":\"PERFECT\",\"unlocked_slots\":\"COMBAT_0,SAPPHIRE_0\","
+				+ "\"COMBAT_0_gem\":\"SAPPHIRE\",\"SAPPHIRE_0\":\"PERFECT\",\"upgrade_level\":\"5\",\"uid\":\"6daf1ccb3203\","
+				+ "\"ability_scroll\":\"IMPLOSION_SCROLL WITHER_SHIELD_SCROLL\",\"RUNE_MUSIC\":\"3\",\"is_shiny\":\"1\"},\"tier\":\"MYTHIC\"},"
+				+ "{\"id\":2,\"uuid\":\"def\",\"tag\":\"PET_TIGER\",\"itemName\":\"[Lvl 87] Tiger\",\"startingBid\":500000,\"highestBidAmount\":9000000,"
+				+ "\"start\":\"2026-12-17T01:45:58\",\"end\":\"2026-12-17T04:24:47\",\"bin\":false,\"count\":1,\"enchantments\":[],"
+				+ "\"flattenedNbt\":{\"type\":\"TIGER\",\"exp\":\"0\",\"tier\":\"LEGENDARY\",\"candyUsed\":\"3\",\"heldItem\":\"PET_ITEM_TIER_BOOST\"},\"tier\":\"LEGENDARY\"},"
+				+ "{\"broken\":true}]";
+		Map<String, List<PriceBook.Sale>> sales = SalesHistory.parseSales(json);
+		PriceBook.Sale hyp = sales.get("HYPERION").get(0);
+		assertEquals(605_000_000, hyp.price(), 0.001);
+		assertEquals(java.time.LocalDateTime.of(2026, 12, 17, 4, 20, 53).toInstant(java.time.ZoneOffset.UTC).toEpochMilli(), hyp.end());
+		assertTrue(hyp.info().recomb());
+		assertEquals(5, hyp.info().stars());
+		assertEquals("fabled", hyp.info().reforge());
+		assertEquals(List.of("shiny"), hyp.info().traits());
+		List<String> parts = hyp.info().parts().stream().map(ItemInfo.Part::priceId).sorted().toList();
+		assertEquals(List.of("ENCHANTMENT_SHARPNESS_7", "ENCHANTMENT_ULTIMATE_WISE_5", "HOT_POTATO_BOOK", "IMPLOSION_SCROLL", "MUSIC_RUNE_3",
+				"PERFECT_SAPPHIRE_GEM", "PERFECT_SAPPHIRE_GEM", "RECOMBOBULATOR_3000", "WITHER_SHIELD_SCROLL"), parts);
+
+		PriceBook.Sale pet = sales.get("PET_TIGER_LEGENDARY").get(0);
+		assertEquals(87, pet.info().petLevel());
+		assertEquals(9_000_000, pet.price(), 0.001);
+		assertEquals(List.of("candied"), pet.info().traits());
+		assertEquals("PET_ITEM_TIER_BOOST", pet.info().parts().get(0).priceId());
+
+		// "Sells well" count: a short list is everything on record, a full list is scaled up to 30 days.
+		long now = System.currentTimeMillis();
+		assertEquals(5, SalesHistory.soldPerMonth(sales(plain("HYPERION"), 1, 5, 3), now));
+		assertEquals(4000, SalesHistory.soldPerMonth(sales(plain("HYPERION"), 1, 400, 3), now), 5);
 	}
 }

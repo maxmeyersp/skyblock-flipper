@@ -2,7 +2,9 @@
 
 A Fabric mod for **Minecraft 26.2** that helps you make coins on Hypixel SkyBlock:
 
-- **Menu**: press **K** (or `/sbflip`) for every switch and drag sliders for the flip filters.
+- **Menu**: press **K** (or `/sbflip`) for the main menu. It has two sections side by side: **$$$** (flipping,
+  values, calculator) and **QoL** (look, feel and performance), with the update button underneath.
+- **QoL**: item physics (Normal, Still or Physics), a swing speed slider, an FOV slider and FPS boost.
 - **Item values**: every item's description shows what it's worth. Hold Shift for the breakdown.
 - **Sales and price change**: auction items also show how many sold in 30 days and how the price moved
   over the last day, week and month.
@@ -87,23 +89,28 @@ Settings are saved in `.minecraft/config/sbflipper.json`.
 
 - **Bazaar items**: the Bazaar insta-sell price (the buy price is shown underneath).
 - **NPC-only items**: the NPC sell price. It is also used when an NPC pays more than the market.
-- **Auction items**: a mix of three signals (hold Shift on an item to see all three):
-  1. **Closest BIN.** Every Buy It Now listing of the same item is compared upgrade by upgrade:
-     recombobulator, enchantments (ultimate ones too), stars, hot and fuming potato books, gemstones,
-     scrolls, reforge stone, drill parts, dyes, skins, pet items and more. For each listing the mod takes its
-     price plus the cost of the upgrades it is missing; the lowest result wins. So a listing with the same
-     upgrades as your item beats "plain copy plus a pile of add-ons". Upgrades count for less than their
-     full price where buyers usually pay less (85% for enchantments, 80% for a recombobulator, and so on).
-  2. **Similar sold.** The week and month average of what comparable copies really sold for: same
-     recombobulator state, same star count, same wither blade scrolls, same ultimate enchantment, and for
-     pets a level range around your pet's level. This comes from Coflnet's sales history (see below).
-  3. **Plain BIN + upgrades.** The same sum SkyCrypt's networth uses: cheapest plain copy plus every
-     upgrade. SkyCrypt has no "price this one item" service, so the mod does the same sum itself.
+- **Auction items**: the market price of copies like yours, not what it would cost to craft
+  (hold Shift on an item to see both numbers and how close the copies are):
+  1. Every current Buy It Now listing and every recent sale of the same item is compared with yours, upgrade
+     by upgrade: recombobulator, each enchantment and its level (ultimate ones too), stars, hot and fuming
+     potato books, gemstones, scrolls, reforge stone, runes, drill parts, dyes, skins, pet level, pet item,
+     and traits such as shiny, a candied pet, a New Year Cake's year or what was paid for a Midas weapon.
+  2. **Similar sold**: the average sold price of the most similar copies sold in the last 30 days. Newer
+     sales count more, and odd prices (gifts for a few coins, wild overpays) are left out.
+  3. **Lowest similar BIN**: the cheapest of the most similar listings. "Most similar" means the same
+     upgrades when such copies exist, otherwise the closest ones.
+  4. How much a difference matters is learned from the item's own sales. Example: an Etherwarp on an Aspect
+     of the Void adds about 20M, whatever its parts cost. If the closest copies still differ from yours, their
+     price is corrected for just that difference, at the rate upgrades really fetch on that item.
 
-  The value is 50% closest BIN, up to 35% similar sold (less when only a few sold) and 15% plain BIN +
-  upgrades. It is never above the cheapest listing that has the same or better upgrades, because that
-  one sells before yours. If nothing is listed at all, the sold average is used.
-- **Pets**: only listings of the same pet and rarity at the same level or higher count.
+  The value is the two averaged, each weighted by how close its copies are; sold prices count twice as much
+  as asking prices. It is never above the cheapest listing that is at least as good as yours, because that
+  one sells first. With nothing listed, the sold average is used; before the sales have loaded, the lowest
+  similar BIN is used.
+
+  Checked against about 1,300 real sales of nine items (each priced as if unsold, then compared with what it
+  really sold for), the typical error was about 1% to 13% depending on the item, against 3% to 34% for "plain price plus upgrades".
+- **Pets**: compared by rarity, level, held item, skin and whether candy was used.
 
 It is an estimate. Things it does not know about: attributes, cosmetic variants and how fast an item sells.
 
@@ -114,7 +121,8 @@ These lines appear only on auction house items (not Bazaar or NPC items).
 - Hypixel's API only shows the last minute of sales, so the sales history comes from
   [Coflnet's SkyBlock data](https://sky.coflnet.com/data). Thank you to Coflnet for the free API.
   The mod asks for one thing at a time, on average less than once a second, and keeps each answer for 30 minutes.
-  An item you hover costs three small lookups (month, week, and similar copies).
+  An item you hover costs three lookups: the month and week price history, and the item's last 400 sales
+  with their upgrades (about 150 KB for a busy item).
 - **Sold in 30 days** is the number of auctions of that item that sold in the last 30 days.
 - **Price change** is shown as `(day, week, month)`: how far the average sale price is now from what it was
   one day, one week and one month ago. Green means it went up since then, red means it went down. "Now" is
@@ -126,6 +134,14 @@ While any auction house page is open, each Buy It Now listing on it is priced as
 that pass your flip filters (min profit, min percent, min value, max price) get a green frame, and a line above
 the menu says how many there are. Hover a listing for "Flip: +profit (percent)". The listing is never compared
 with itself. This only marks what is already on your screen: you still click and buy yourself.
+
+### QoL: item physics, swing speed, FOV
+
+- **Item physics**: how dropped items look. Normal is Minecraft's bobbing and spinning, Still makes items sit
+  still on the ground, Physics makes them tumble while falling and lie flat once they land.
+- **Swing speed**: how fast your arm swings, from 0.25x to 4x. It only changes the animation, never how fast
+  you actually attack or mine. A switch keeps your chosen speed under Haste or Mining Fatigue.
+- **FOV**: the same field of view setting as in Minecraft's options, 30 to 110.
 
 ### FPS boost
 
@@ -139,7 +155,7 @@ mod such as Sodium, which Lunar Client already includes.
 A flip is a BIN auction priced below the item's value. Profit = value, minus AH fees for relisting
 (1%/2%/2.5% listing fee and the 1% claim tax above 1M), minus the price. The listing is never compared with
 itself, and at least 5 other copies must be listed (`flipMinListings` in the config file). The value is the
-same closest-BIN estimate as in item descriptions, so upgrades are counted.
+same estimate as in item descriptions.
 
 ### Live flipper speed
 
@@ -149,8 +165,12 @@ alerts arrive within about a quarter of a second of the public API showing the a
 the newest alert without reaching for the mouse. Paid flipping services that see auctions before the public
 API does can still be faster.
 
+Before an alert goes out, the candidate is checked against what copies like it really sold for. Those
+sales are usually already in memory; for a new item it takes one quick lookup (well under a second), and
+if that takes longer than 2.5 seconds the alert goes out anyway, based on the lowest similar BIN.
+
 The **sells well** filter (`Min sold / 30 days` in the menu) holds an alert back unless the item sold that
-often in the last 30 days. The count is usually already in memory; for a new item it takes one quick lookup.
+often in the last 30 days.
 
 ### Data use
 

@@ -35,12 +35,18 @@ public final class FlipFinder {
 	}
 
 	/**
-	 * @param history sold prices already in memory are used to sharpen the value (may be null)
+	 * @param history sales already in memory are used to sharpen the value (may be null)
 	 */
 	public static Flip evaluate(Auctions.Listing l, PriceBook book, Filters f, SalesHistory history) {
+		return evaluateWith(l, book, f, history == null ? null : history.peekSales(l.info()));
+	}
+
+	/**
+	 * @param sales recent sales of the item, or null if not known
+	 */
+	public static Flip evaluateWith(Auctions.Listing l, PriceBook book, Filters f, List<PriceBook.Sale> sales) {
 		if (l.price() > f.budget()) return null;
-		PriceBook.Sold sold = history == null ? null : history.peekSold(l.info());
-		PriceBook.Valuation v = book.value(l.info(), l.uuid(), sold, Double.NaN);
+		PriceBook.Valuation v = book.value(l.info(), l.uuid(), sales, Double.NaN);
 		if (v == null || !v.source().equals("AH") || v.base() <= 0) return null;
 		if (v.comparables() < f.minListings()) return null;
 		if (v.total() < f.minValue()) return null;

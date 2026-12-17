@@ -64,11 +64,11 @@ final class TooltipValues {
 		if (book == null) {
 			return loading ? List.of(Component.literal("Value: loading prices...").withStyle(ChatFormatting.DARK_GRAY)) : List.of();
 		}
-		PriceBook.Sold sold = history.peekSold(info);
-		PriceBook.Valuation v = book.value(info, null, sold, listedPrice);
-		// Auction items: look up what similar copies sold for. The tooltip redraws when the answer arrives.
+		List<PriceBook.Sale> sales = history.peekSales(info);
+		PriceBook.Valuation v = book.value(info, null, sales, listedPrice);
+		// Auction items: look up what copies like it sold for. The tooltip redraws when the answer arrives.
 		boolean auctionItem = v == null ? book.bazaar().get(info.key()) == null : v.source().equals("AH");
-		if (auctionItem && sold == null) history.sold(info);
+		if (auctionItem && sales == null) history.sales(info);
 		if (v == null) return List.of();
 
 		List<Component> out = new ArrayList<>();
@@ -99,32 +99,30 @@ final class TooltipValues {
 		PriceBook.Estimate est = v.estimate();
 		if (v.source().equals("AH") && est != null) {
 			if (shift) {
-				if (!Double.isNaN(est.similar())) {
-					String how = est.matchAdded() > 0 ? " + " + Coins.format(est.matchAdded()) + " missing upgrades" : " same or better upgrades";
-					out.add(line("Closest BIN", est.matchPrice()).append(Component.literal(how).withStyle(ChatFormatting.DARK_GRAY)));
+				if (!Double.isNaN(est.lbin())) {
+					String listed = Math.abs(est.lbin() - est.lbinListed()) > est.lbinListed() * 0.005
+							? ", listed " + Coins.format(est.lbinListed()) : "";
+					out.add(line("Lowest similar BIN", est.lbin()).append(Component.literal(
+							" (" + percent(est.lbinMatch()) + " match" + listed + ", " + est.lbinCount() + " listed)").withStyle(ChatFormatting.DARK_GRAY)));
 				} else {
 					out.add(Component.literal("  None listed right now").withStyle(ChatFormatting.DARK_GRAY));
 				}
-				PriceBook.Sold s = est.sold();
-				if (s != null && s.monthCount() > 0) {
-					String week = s.weekCount() > 0 ? Coins.format(s.weekAvg() * count) + " week, " : "";
-					out.add(Component.literal("  Similar sold: ").withStyle(ChatFormatting.DARK_GRAY)
-							.append(Component.literal(week + Coins.format(s.monthAvg() * count) + " month").withStyle(ChatFormatting.GRAY))
-							.append(Component.literal(" (" + s.monthCount() + " sales)").withStyle(ChatFormatting.DARK_GRAY)));
+				if (!Double.isNaN(est.sold())) {
+					out.add(line("Similar sold", est.sold()).append(Component.literal(
+							" (avg of " + est.soldCount() + (est.soldCount() == 1 ? " sale, " : " sales, ") + percent(est.soldMatch()) + " match)")
+							.withStyle(ChatFormatting.DARK_GRAY)));
+				} else if (est.soldTotal() < 0 && !history.salesKnown(info)) {
+					out.add(Component.literal("  Similar sold: loading...").withStyle(ChatFormatting.DARK_GRAY));
+				} else {
+					out.add(Component.literal("  Similar sold: no sales in 30 days").withStyle(ChatFormatting.DARK_GRAY));
 				}
-				if (!Double.isNaN(est.networth()) && !v.lines().isEmpty()) {
-					out.add(line("Plain BIN + upgrades", est.networth()));
-					int shown = 0;
-					double rest = 0;
-					for (PriceBook.Line l : v.lines()) {
-						if (shown < 6) {
-							out.add(line("  " + l.label(), l.coins()));
-							shown++;
-						} else {
-							rest += l.coins();
-						}
-					}
-					if (rest > 0) out.add(line("  other upgrades", rest));
+				if (!Double.isNaN(est.cap()) && est.cap() <= v.total() * 1.0001) {
+					out.add(Component.literal("  Capped: one at least as good is listed at " + Coins.format(est.cap())).withStyle(ChatFormatting.DARK_GRAY));
+				}
+				boolean differs = est.lbinMatch() < 0.995 || (!Double.isNaN(est.sold()) && est.soldMatch() < 0.995);
+				if (differs && !Double.isNaN(est.upgradeRate()) && !v.lines().isEmpty()) {
+					out.add(Component.literal("  Differences priced at " + percent(est.upgradeRate()) + " of upgrade cost,").withStyle(ChatFormatting.DARK_GRAY));
+					out.add(Component.literal("  which is what upgrades fetch on this item").withStyle(ChatFormatting.DARK_GRAY));
 				}
 			} else {
 				out.add(Component.literal("Hold Shift for the breakdown").withStyle(ChatFormatting.DARK_GRAY, ChatFormatting.ITALIC));
@@ -165,6 +163,10 @@ final class TooltipValues {
 		String text = Math.abs(percent) < 9.95 ? String.format(Locale.US, "%+.1f%%", percent) : String.format(Locale.US, "%+.0f%%", percent);
 		if (Math.abs(percent) < 0.05) return Component.literal("0%").withStyle(ChatFormatting.GRAY);
 		return Component.literal(text).withStyle(percent > 0 ? ChatFormatting.GREEN : ChatFormatting.RED);
+	}
+
+	private static String percent(double share) {
+		return Math.round(share * 100) + "%";
 	}
 
 	private static MutableComponent line(String label, double coins) {
