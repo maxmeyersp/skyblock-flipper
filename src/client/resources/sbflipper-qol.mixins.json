@@ -1,0 +1,14 @@
+{
+	"required": true,
+	"minVersion": "0.8",
+	"package": "com.sbflipper.client.qol.mixin",
+	"compatibilityLevel": "JAVA_25",
+	"client": [
+		"ItemEntityRenderStateMixin",
+		"ItemEntityRendererMixin",
+		"LivingEntitySwingMixin"
+	],
+	"injectors": {
+		"defaultRequire": 1
+	}
+}
