@@ -247,6 +247,19 @@ class CoreTest {
 	}
 
 	@Test
+	void killCountersAndUnlockedSlotsAreTraits() {
+		ItemInfo fd = ItemInfo.parse(Map.of("id", "FINAL_DESTINATION_CHESTPLATE", "eman_kills", 12_345), 1, "Final Destination Chestplate");
+		assertEquals(List.of("eman kills 10k+"), fd.traits());
+		ItemInfo fresh = ItemInfo.parse(Map.of("id", "FINAL_DESTINATION_CHESTPLATE", "eman_kills", 120), 1, "Final Destination Chestplate");
+		assertEquals(List.of(), fresh.traits());
+		// In the game the unlocked slots are a list inside "gems"; Coflnet sends a comma list.
+		ItemInfo game = ItemInfo.parse(Map.of("id", "SPEED_WITHER_BOOTS", "gems", Map.of("unlocked_slots", List.of("COMBAT_0", "COMBAT_1"))), 1, "Speed Wither Boots");
+		ItemInfo cofl = ItemInfo.parse(Map.of("id", "SPEED_WITHER_BOOTS", "unlocked_slots", "COMBAT_0,COMBAT_1"), 1, "Speed Wither Boots");
+		assertEquals(List.of("2 gem slots unlocked"), game.traits());
+		assertEquals(game.traits(), cofl.traits());
+	}
+
+	@Test
 	void calculator() {
 		assertEquals(15_000_000, Calc.eval("5m*3"), 0.001);
 		assertEquals(62_500_000, Calc.eval("(1.2b - 950m) / 4"), 0.001);
@@ -634,7 +647,7 @@ class CoreTest {
 		assertTrue(hyp.info().recomb());
 		assertEquals(5, hyp.info().stars());
 		assertEquals("fabled", hyp.info().reforge());
-		assertEquals(List.of("shiny"), hyp.info().traits());
+		assertEquals(List.of("shiny", "2 gem slots unlocked"), hyp.info().traits());
 		List<String> parts = hyp.info().parts().stream().map(ItemInfo.Part::priceId).sorted().toList();
 		assertEquals(List.of("ENCHANTMENT_SHARPNESS_7", "ENCHANTMENT_ULTIMATE_WISE_5", "HOT_POTATO_BOOK", "IMPLOSION_SCROLL", "MUSIC_RUNE_3",
 				"PERFECT_SAPPHIRE_GEM", "PERFECT_SAPPHIRE_GEM", "RECOMBOBULATOR_3000", "WITHER_SHIELD_SCROLL"), parts);

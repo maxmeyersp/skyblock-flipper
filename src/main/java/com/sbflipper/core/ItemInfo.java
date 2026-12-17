@@ -195,12 +195,38 @@ public record ItemInfo(String key, int count, int petLevel, boolean recomb, int 
 		if (extra.get("collected_coins") instanceof Number coins && coins.doubleValue() >= 250e6) {
 			traits.add(coins.doubleValue() >= 1e9 ? "1B coins collected" : "250M+ coins collected");
 		}
+		// Kill counters (Final Destination armor's eman_kills, Tarantula's spider_kills ...): the item gets
+		// stronger with kills and sells for far more. A Final Destination chestplate goes for about 1.5M new,
+		// 5M at 1k kills, 14M at 10k, 30M at 25k and 50M+ at 50k. Few bands, so each has enough sales.
+		for (var e : extra.entrySet()) {
+			if (!e.getKey().endsWith("_kills") || !(e.getValue() instanceof Number n)) continue;
+			String band = killBand(n.doubleValue());
+			if (band != null) traits.add(e.getKey().substring(0, e.getKey().length() - 6).replace('_', ' ') + " kills " + band);
+		}
+		// Unlocked gemstone slots (in the game a list inside "gems", from Coflnet a comma list at the top).
+		int unlocked = unlockedSlots(gems != null ? gems.get("unlocked_slots") : null);
+		if (unlocked == 0) unlocked = unlockedSlots(extra.get("unlocked_slots"));
+		if (unlocked > 0) traits.add(unlocked + (unlocked == 1 ? " gem slot unlocked" : " gem slots unlocked"));
 		if (extra.get("party_hat_color") instanceof String color) traits.add("hat " + color);
 		if (extra.get("party_hat_emoji") instanceof String emoji) traits.add("emoji " + emoji);
 
 		int stars = Math.max(Nbt.intValue(extra.get("upgrade_level"), 0), Nbt.intValue(extra.get("dungeon_item_level"), 0));
 		String reforge = extra.get("modifier") instanceof String m ? m.toLowerCase(Locale.ROOT) : "";
 		return new ItemInfo(key, Math.max(1, count), petLevel, recomb, stars, reforge, List.copyOf(parts), List.copyOf(traits));
+	}
+
+	private static String killBand(double kills) {
+		if (kills >= 50_000) return "50k+";
+		if (kills >= 25_000) return "25k+";
+		if (kills >= 10_000) return "10k+";
+		if (kills >= 1_000) return "1k+";
+		return null;
+	}
+
+	private static int unlockedSlots(Object o) {
+		if (o instanceof List<?> list) return list.size();
+		if (o instanceof String text && !text.isBlank()) return text.split(",").length;
+		return 0;
 	}
 
 	/** Midas weapons are worth more the more was paid for them at the Dark Auction: group by rough amount. */
