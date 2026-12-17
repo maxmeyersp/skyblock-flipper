@@ -2,6 +2,10 @@
 
 Each `## <version>` section becomes the release notes shown in-game when that version comes out.
 
+## 0.6.1
+- Swing speed and item physics now work properly on servers: the arm swing is animated smoothly at any
+  speed, and dropped items are recognised as lying on the ground even when the server never says so.
+
 ## 0.6.0
 - Values are now market prices, not craft cost: each auction item is priced from the average sold price
   of the most similar copies sold in the last 30 days and from the lowest BIN of the most similar copies
