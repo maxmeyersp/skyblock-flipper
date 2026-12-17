@@ -271,11 +271,15 @@ class CoreTest {
 		assertTrue(Double.isNaN(v.estimate().cap()));
 		assertEquals(-1, v.estimate().soldTotal());
 
-		// A copy with the same upgrades is listed: it alone sets the lowest BIN, whatever plain + upgrades adds up to.
+		// A copy with the same upgrades is listed: it alone sets the lowest BIN. But it asks more than a
+		// plain copy plus what the upgrades are worth here (the yardstick), and one seller's asking
+		// price counts for little against that.
 		PriceBook withTwin = book(List.of(listing("a", plain, 800_000_000), listing("twin", upgraded, 905_000_000),
 				listing("b", plain, 820_000_000)));
 		v = withTwin.value(upgraded);
-		assertEquals(905_000_000, v.total(), 0.001);
+		assertEquals(905_000_000, v.estimate().lbin(), 0.001);
+		assertEquals(800_000_000 + upgrades, v.estimate().anchor(), 0.001);
+		assertEquals((0.3 * (800_000_000 + upgrades) + 905_000_000 / 6.0) / (0.3 + 1 / 6.0), v.total(), 1);
 		assertEquals(1.0, v.estimate().lbinMatch(), 1e-9);
 		assertEquals(1, v.estimate().lbinCount());
 		// The plain copy is priced from the plain copies, not from the upgraded one.
@@ -283,15 +287,18 @@ class CoreTest {
 		assertEquals(2, withTwin.value(plain).estimate().lbinCount());
 
 		// Sold copies with the same upgrades: "sold" counts twice as much as "lowest BIN", and a single
-		// listing asking more than copies sell for counts for only a sixth of that.
+		// listing asking more than copies sell for counts for only a sixth of that, and for at most a
+		// quarter above the sold price.
 		v = withTwin.value(upgraded, null, sales(upgraded, 700_000_000, 5, 1), Double.NaN);
 		assertEquals(700_000_000, v.estimate().sold(), 0.001);
 		assertEquals(5, v.estimate().soldCount());
 		assertEquals(1.0, v.estimate().soldMatch(), 1e-9);
-		assertEquals((2 * 700_000_000.0 + 905_000_000 / 6.0) / (2 + 1 / 6.0), v.total(), 1);
-		// Only two sales count for half as much.
+		assertEquals((2 * 700_000_000.0 + 875_000_000 / 6.0) / (2 + 1 / 6.0), v.total(), 1);
+		// Only two sales count for half as much, and the yardstick fills in for the missing ones. The lone
+		// asking price can pull at most a quarter above what the sold side says.
 		v = withTwin.value(upgraded, null, sales(upgraded, 700_000_000, 2, 1), Double.NaN);
-		assertEquals((700_000_000 + 905_000_000 / 6.0) / (1 + 1 / 6.0), v.total(), 1);
+		double steady = (700_000_000 + 0.15 * (800_000_000 + upgrades)) / 1.15;
+		assertEquals((1.15 * steady + 1.25 * steady / 6.0) / (1.15 + 1 / 6.0), v.total(), 1);
 		// A listing below the sold price counts in full: the next buyer takes it.
 		v = withTwin.value(upgraded, null, sales(upgraded, 950_000_000, 5, 1), Double.NaN);
 		assertEquals(905_000_000, v.total(), 1);
@@ -339,6 +346,9 @@ class CoreTest {
 		assertEquals(100_000_000, b.value(normal, "x").total(), 0.001);
 		assertEquals(List.of("paid under 100M"), ItemInfo.parse(Map.of("id", "MIDAS_SWORD", "winning_bid", 50_000_000), 1, "").traits());
 		assertEquals(List.of("year 12"), ItemInfo.parse(Map.of("id", "NEW_YEAR_CAKE", "new_years_cake", 12), 1, "").traits());
+		assertEquals(List.of("1B coins collected"), ItemInfo.parse(Map.of("id", "CROWN_OF_AVARICE", "collected_coins", 1_000_000_000L), 1, "").traits());
+		assertEquals(List.of("250M+ coins collected"), ItemInfo.parse(Map.of("id", "CROWN_OF_AVARICE", "collected_coins", 300_000_000L), 1, "").traits());
+		assertEquals(List.of(), ItemInfo.parse(Map.of("id", "CROWN_OF_AVARICE", "collected_coins", 10_000_000L), 1, "").traits());
 	}
 
 	@Test
@@ -438,6 +448,111 @@ class CoreTest {
 		assertTrue(Double.isNaN(v.estimate().cap()));
 		// The breakdown lists what the unpriced upgrade adds.
 		assertTrue(v.lines().stream().anyMatch(l -> l.coins() == 0 && l.worth() > 5_000_000));
+	}
+
+	private static List<PriceBook.Sale> salesAt(ItemInfo info, double price, int n, double hoursAgo) {
+		List<PriceBook.Sale> out = new java.util.ArrayList<>();
+		long end = System.currentTimeMillis() - (long) (hoursAgo * 3_600_000L);
+		for (int i = 0; i < n; i++) out.add(new PriceBook.Sale("t" + info.hashCode() + "-" + price + "-" + hoursAgo + "-" + i, info, price, end));
+		return out;
+	}
+
+	@Test
+	void recentSalesOutweighOlderOnesWhenThereAreEnough() {
+		ItemInfo plain = plain("WITHER_CHESTPLATE");
+		PriceBook b = book(List.of());
+		// The price fell from 1.5M to 200k: six sales in the last hours are enough to go by.
+		List<PriceBook.Sale> history = new java.util.ArrayList<>(salesAt(plain, 1_500_000, 40, 5 * 24));
+		history.addAll(salesAt(plain, 200_000, 6, 2));
+		PriceBook.Valuation v = b.value(plain, null, history, Double.NaN);
+		assertEquals(200_000, v.total(), 10_000);
+		assertEquals(200_000, v.estimate().soldLow(), 10_000);
+		assertEquals(46 / 5.0, v.estimate().soldPerDay(), 0.1);
+		// Only two fresh sales are not enough: the older ones still count.
+		history = new java.util.ArrayList<>(salesAt(plain, 1_500_000, 40, 5 * 24));
+		history.addAll(salesAt(plain, 1_400_000, 2, 2));
+		v = b.value(plain, null, history, Double.NaN);
+		assertTrue(v.total() > 1_400_000 && v.total() < 1_500_000);
+		// The range: a quarter sold below 1M, a quarter above 1.2M.
+		history = new java.util.ArrayList<>(salesAt(plain, 1_000_000, 11, 1));
+		history.addAll(salesAt(plain, 1_100_000, 18, 1));
+		history.addAll(salesAt(plain, 1_200_000, 11, 1));
+		v = b.value(plain, null, history, Double.NaN);
+		assertEquals(1_000_000, v.estimate().soldLow(), 1);
+		assertEquals(1_200_000, v.estimate().soldHigh(), 1);
+		// As seen a week ago, none of these sales had happened yet.
+		assertNull(b.value(plain, null, history, Double.NaN, System.currentTimeMillis() - 40L * 24 * 3_600_000L));
+	}
+
+	@Test
+	void petLevelsArePricedFromWhatEachLevelSoldFor() {
+		// Level 1 sells around 300k, level 100 around 10M, and one odd level 50 sold under the level 1 price.
+		int[] levels = new int[26];
+		double[] prices = new double[26];
+		for (int i = 0; i < 12; i++) {
+			levels[i] = 1;
+			prices[i] = 300_000;
+		}
+		levels[12] = 50;
+		prices[12] = 250_000;
+		levels[13] = 80;
+		prices[13] = 4_000_000;
+		for (int i = 14; i < 26; i++) {
+			levels[i] = 100;
+			prices[i] = 10_000_000;
+		}
+		double[][] curve = Weights.levelCurve(levels, prices);
+		assertEquals(10_000_000, Weights.interpolate(curve, 100), 1);
+		assertEquals(10_000_000, Weights.interpolate(curve, 200), 1);
+		assertEquals(4_000_000, Weights.interpolate(curve, 80), 1);
+		assertEquals(7_000_000, Weights.interpolate(curve, 90), 1);
+		assertTrue(Weights.interpolate(curve, 1) <= 300_000 && Weights.interpolate(curve, 1) > 290_000);
+		assertTrue(Weights.interpolate(curve, 50) >= Weights.interpolate(curve, 1), "a higher level never counts for less");
+		assertNull(Weights.levelCurve(new int[]{1, 2}, new double[]{1, 2}));
+
+		// With the curve in the weights file, a level 1 pet is compared with level 1 sales, not with level 100 ones,
+		// even when nothing is listed.
+		ItemInfo lvl1 = new ItemInfo("PET_DOLPHIN_LEGENDARY", 1, 1, false, 0, "", List.of());
+		ItemInfo lvl100 = new ItemInfo("PET_DOLPHIN_LEGENDARY", 1, 100, false, 0, "", List.of());
+		ItemInfo lvl95 = new ItemInfo("PET_DOLPHIN_LEGENDARY", 1, 95, false, 0, "", List.of());
+		Weights file = Weights.parse(new Weights(1, 26, Map.of(), Map.of("PET_DOLPHIN_LEGENDARY", Weights.Item.NONE.withLevels(curve))).toJson());
+		assertEquals(4_000_000, file.levelPrice("PET_DOLPHIN_LEGENDARY", 80), 1);
+		assertTrue(Double.isNaN(file.levelPrice("PET_TIGER_LEGENDARY", 80)));
+		PriceBook b = new PriceBook(book(List.of()).bazaar(), new Auctions(List.of()), book(List.of()).data(), file);
+		List<PriceBook.Sale> history = new java.util.ArrayList<>(sales(lvl1, 310_000, 10, 1));
+		history.addAll(sales(lvl100, 10_500_000, 10, 1));
+		assertEquals(310_000, b.value(lvl1, null, history, Double.NaN).total(), 10_000);
+		assertEquals(10_500_000, b.value(lvl100, null, history, Double.NaN).total(), 100_000);
+		// Level 95: the level 100 sales, less what five levels are worth on the curve (1.5M).
+		assertEquals(10_500_000 - 1_500_000, b.value(lvl95, null, history, Double.NaN).total(), 300_000);
+	}
+
+	@Test
+	void aJokeListingDoesNotMakeAFlip() {
+		// A helmet that goes for about 10M, one copy with a Recombobulator listed for 3.7B as a joke.
+		ItemInfo plain = plain("SUPERIOR_DRAGON_HELMET");
+		ItemInfo recomb = ItemInfo.parse(Map.of("id", "SUPERIOR_DRAGON_HELMET", "rarity_upgrades", 1), 1, "Superior Dragon Helmet");
+		List<Auctions.Listing> listed = List.of(listing("a", plain, 10_000_000), listing("b", plain, 10_500_000),
+				listing("joke", recomb, 3_700_000_000.0));
+		// From listings alone: a plain copy plus the Recombobulator (6M, 80% of it) is the yardstick, and
+		// the joke can pull the value a little above it at most.
+		PriceBook.Valuation v = book(listed).value(recomb, "x");
+		assertEquals(14_800_000, v.estimate().anchor(), 1);
+		assertTrue(v.total() < 14_800_000 * 1.15, "was " + v.total());
+		// The weights file knows what a plain copy sold for (8M) before any sales are loaded, and counts
+		// for more than a guess from the listings.
+		Weights file = Weights.parse(new Weights(1, 100, Map.of(), Map.of("SUPERIOR_DRAGON_HELMET",
+				new Weights.Item(100, 9_000_000, Map.of("recomb", 0.5), Map.of(), Map.of()).withBase(8_000_000))).toJson());
+		PriceBook b = new PriceBook(book(listed).bazaar(), new Auctions(listed), book(listed).data(), file);
+		v = b.value(recomb, "x");
+		assertEquals(11_000_000, v.estimate().anchor(), 1);
+		assertTrue(v.total() < 11_000_000 * 1.05, "was " + v.total());
+		// A plain copy listed at 10M is no flip when plain copies sell for 8M ...
+		assertEquals((8_000_000 + 10_000_000 * 2 / 6.0) / (1 + 2 / 6.0), b.value(plain, "x").total(), 1);
+		// ... and the yardstick steps aside for a trait nobody has priced: only copies like it can tell.
+		ItemInfo shiny = ItemInfo.parse(Map.of("id", "SUPERIOR_DRAGON_HELMET", "is_shiny", 1), 1, "Superior Dragon Helmet");
+		PriceBook withShiny = new PriceBook(b.bazaar(), new Auctions(List.of(listing("a", plain, 10_000_000), listing("s", shiny, 40_000_000))), b.data(), file);
+		assertEquals(40_000_000, withShiny.value(shiny, "x").total(), 1);
 	}
 
 	@Test

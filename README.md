@@ -94,9 +94,13 @@ Settings are saved in `.minecraft/config/sbflipper.json`.
   1. Every current Buy It Now listing and every recent sale of the same item is compared with yours, upgrade
      by upgrade: recombobulator, each enchantment and its level (ultimate ones too), stars, hot and fuming
      potato books, gemstones, scrolls, reforge stone, runes, drill parts, dyes, skins, pet level, pet item,
-     and traits such as shiny, a candied pet, a New Year Cake's year or what was paid for a Midas weapon.
-  2. **Similar sold**: the average sold price of the most similar copies sold in the last 30 days. Newer
-     sales count more, and odd prices (gifts for a few coins, wild overpays) are left out.
+     and traits such as shiny, a candied pet, a New Year Cake's year, what was paid for a Midas weapon
+     or how many coins a Crown of Avarice has collected.
+  2. **Similar sold**: the average sold price of the most similar copies that sold recently. The mod
+     looks at the last half day first; when fewer than about four similar copies sold in that time it
+     widens to 2 days and then to 10. So a price that crashed or spiked this morning shows up within
+     hours on items that sell often, and slow items still get enough sales to go on. Odd prices (gifts
+     for a few coins, wild overpays) are left out.
   3. **Lowest similar BIN**: the cheapest of the most similar listings. "Most similar" means the same
      upgrades when such copies exist, otherwise the closest ones.
   4. How much a difference matters is that upgrade's **weight on that item**: the share of the upgrade's
@@ -105,14 +109,23 @@ Settings are saved in `.minecraft/config/sbflipper.json`.
      sword. If the closest copies still differ from yours, their price is corrected for just that
      difference, upgrade by upgrade, at those weights.
 
-  The value is the two averaged, each weighted by how close its copies are; sold prices count twice as much
-  as asking prices, and an asking price above what similar copies sell for counts for little unless
-  several sellers ask that much. It is never above the cheapest listing that is at least as good as yours,
-  because that one sells first. With nothing listed, the sold average is used; before the sales have
-  loaded, the lowest similar BIN is used.
+  5. **The yardstick**: what the item goes for overall, moved to your copy's upgrades: the price of a plain
+     copy (from sales, see "Upgrade weights") plus what each of your upgrades is worth on that item. It
+     is there before any sales have loaded, and it is what keeps one odd listing from setting the value.
+
+  The value is the similar sold price and the lowest similar BIN averaged, each weighted by how close its
+  copies are; sold prices count twice as much as asking prices. When the similar sold copies are few or not
+  very similar, the yardstick fills in for them. An asking price above what copies sell for counts for
+  little unless several sellers ask that much, and can pull the value at most a quarter above the sold
+  side for each similar listing: a helmet listed for 3.7B as a joke does not make the same helmet at 40M
+  a flip. (For a copy with a trait nobody has priced yet, such as a brand-new skin, only copies like it
+  count.) The value is never above the cheapest listing that is at least as good as yours, because that
+  one sells first. With nothing listed, the sold side is used.
 
   Hold Shift on an item to see every upgrade on it with its cost and what it is worth on that item.
-- **Pets**: compared by rarity, level, held item, skin and whether candy was used.
+- **Pets**: compared by rarity, level, held item, skin and whether candy was used. The level is priced
+  from what each level of that pet really sold for (a price-by-level curve in the weights file), not
+  from what the experience would cost.
 
 It is an estimate. Things it does not know about: attributes, cosmetic variants and how fast an item sells.
 
@@ -134,14 +147,26 @@ So for every item the mod uses a weight for every upgrade on it:
   the weight of its kind, a kind that is rare on an item stays close to what it fetches on similarly
   priced items across the whole auction house, and an upgrade that costs more than the item itself
   starts near zero. Sales at odd prices count for little.
+- With the weights in hand it also notes what a plain copy of each item went for in the newest sales
+  (the last day if enough sold, otherwise up to 30 days). Items that never carry an upgrade get this
+  too: they are read every other day and only their newest 60 sales are kept.
 - The result is one small file (`weights.json.gz` on the `data` release). The mod downloads it, keeps it
   on disk and looks for a newer one once a day. The mod itself never reads the month of sales.
 - For an item the file doesn't cover, the mod runs the same fit on that item's last 400 sales.
 
-Checked against real sales (each item's older sales known, its newest quarter valued and compared with
-what they sold for, 3,700 sales of 17 items): the average miss went from 16.3% to 14.9%, and for copies
-whose mix of upgrades had never sold before from 17.4% to 16.5%. Identical copies sell for prices that
-differ by more than that on many items, so there is a floor no method gets under.
+Checked against real sales (52,000 sales of 318 items; each one valued from only what was known before
+it sold and compared with what it sold for):
+
+| | typical miss | average miss | values more than 1.5x too high |
+| --- | --- | --- | --- |
+| Similar sold price, 0.7.0 | 11.3% | 20.9% | |
+| Similar sold price, 0.8.0 | 8.0% | 17.5% | |
+| Value before sales have loaded, 0.7.0 | 13.7% | 28.0% | 11.6% |
+| Value before sales have loaded, 0.8.0 | 12.1% | 21.7% | 6.1% |
+
+Identical copies sell for prices that differ by about that much on many items, most of all on items
+under 2M coins, so there is a floor no method gets under. The last two rows matter for flips: a value
+that is far too high is what makes a normal listing look like a bargain.
 
 ### Sold in 30 days and price change
 
@@ -234,6 +259,11 @@ The mod is written to `build/libs/skyblock-flipper-<version>.jar` (use the one w
 
 - `./gradlew test` runs the unit tests.
 - `SBFLIP_LIVE=1 ./gradlew test` also runs a test against the live Hypixel API and prints the current top crafts and flips.
+- `SBFLIP_VARIANT=file SBFLIP_BACKTEST=<folder with the job's sales.tsv.gz or saved Coflnet sold pages> SBFLIP_CACHE=<cache> ./gradlew cleanTest test --tests '*BacktestTest*' -i`
+  values every sale from what was known before it and prints how far off the values were.
+- `SBFLIP_TOPFLIPS=25 SBFLIP_CACHE=<cache> ./gradlew cleanTest test --tests '*TopFlips*' -i` prints the biggest flips
+  the current listings give, with and without sales and with the numbers behind each value. A wrong value shows
+  up at the top of that list first.
 - `SBFLIP_FLIPTEST=<folder of saved Coflnet sold pages, TAG_page.json> SBFLIP_CACHE=<cache> ./gradlew test --tests '*FlipBacktest*'`
   replays the live flipper on those sales and prints how its alerts would have turned out.
 - `./gradlew runClient` starts Minecraft with the mod for testing.

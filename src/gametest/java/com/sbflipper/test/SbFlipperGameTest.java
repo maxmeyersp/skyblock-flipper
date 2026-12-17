@@ -174,7 +174,7 @@ public class SbFlipperGameTest implements FabricClientGameTest {
 			context.runOnClient(mc -> mc.player.connection.sendCommand("calc (1.2b - 950m) / 4"));
 			context.runOnClient(mc -> mc.player.connection.sendCommand("sbflip minprofit 500k"));
 			context.runOnClient(mc -> mc.player.connection.sendCommand("sbflip ah 5"));
-			context.waitTicks(40);
+			context.waitTicks(120); // going through 40,000 listings takes a few seconds
 			context.takeScreenshot("3-chat-flips");
 			context.runOnClient(mc -> mc.player.connection.sendCommand("sbflip crafts 5"));
 			context.waitTicks(40);

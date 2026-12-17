@@ -37,8 +37,8 @@ import java.util.zip.GZIPOutputStream;
  *
  * It keeps a rolling 30 days of sold auctions for every auction house item: each run adds the sales
  * since the last run and drops the ones that have become older than 30 days. From that it fits, for
- * every item, what each upgrade is really worth on it ({@link Weights}) and writes the small weights
- * file that the mod downloads. The mod itself never reads the sales.
+ * every item, what each upgrade is really worth on it ({@link Weights}) and what a plain copy goes for,
+ * and writes the small weights file that the mod downloads. The mod itself never reads the sales.
  *
  * Sold auctions come from Coflnet's free API (https://sky.coflnet.com), which reaches 7 days back, so
  * the first run starts with a week and the window fills up to 30 days from there. Their limits are
@@ -57,9 +57,14 @@ public final class WeightsJob {
 	private static final long REQUEST_GAP_MS = 1250;
 	/** An item needs this many sales in the window before it gets weights of its own. */
 	private static final int MIN_SALES = 25;
-	/** Items whose sold copies never carry any upgrade are read once a week instead of daily. */
-	private static final long PLAIN_RECHECK = 7 * DAY;
+	/**
+	 * Items whose sold copies never carry any upgrade are read every other day instead of daily, and
+	 * only their newest sales are kept: there are no weights to fit, only what the item goes for.
+	 */
+	private static final long PLAIN_RECHECK = 2 * DAY;
+	private static final int PLAIN_KEEP = 60, PLAIN_MIN_SALES = 10;
 	private static final long RECHECK = 20 * HOUR;
+	private static final java.util.Set<String> REREAD = java.util.Set.of("CROWN_OF_AVARICE");
 
 	/** When an item was last read, and whether any of its sold copies had an upgrade. */
 	private record State(long crawled, boolean plain) {}
@@ -204,8 +209,13 @@ public final class WeightsJob {
 			if (onPage < PAGE - 50 || oldest <= known) break; // reached the end, or sales we already have
 			if (!anyUpgrade) break; // a thousand sales and not one upgrade: nothing to learn from more
 		}
-		// Sales of items that never carry an upgrade are not kept: there is nothing to fit on them.
-		if (!anyUpgrade) lines.clear();
+		// Of an item that never carries an upgrade only the newest sales are kept: enough to say what
+		// it goes for.
+		if (!anyUpgrade && lines.size() > PLAIN_KEEP) {
+			List<String> byAge = new ArrayList<>(lines.keySet());
+			byAge.sort(Comparator.comparingLong((String id) -> Long.parseLong(lines.get(id).split("\t", 3)[1])).reversed());
+			for (String id : byAge.subList(PLAIN_KEEP, byAge.size())) lines.remove(id);
+		}
 		if (lines.isEmpty()) store.remove(tag);
 		state.put(tag, new State(System.currentTimeMillis(), !anyUpgrade));
 	}
@@ -329,7 +339,17 @@ public final class WeightsJob {
 		if (Files.exists(st)) {
 			for (String line : Files.readAllLines(st)) {
 				String[] f = line.split("\t");
-				if (f.length >= 3) state.put(f[0], new State(Long.parseLong(f[1]), f[2].equals("1")));
+				if (f.length < 3) continue;
+				boolean plain = f[2].equals("1");
+				// Items whose sales are read differently since 0.8.0 (a new trait) start over.
+				if (f.length < 4 && REREAD.contains(f[0])) {
+					store.remove(f[0]);
+					newest.remove(f[0]);
+					continue;
+				}
+				// Up to 0.7.0 the sales of plain items were thrown away (rows without the "2" mark):
+				// those items are read again now, to keep their newest sales.
+				state.put(f[0], new State(plain && f.length < 4 ? 0 : Long.parseLong(f[1]), plain));
 			}
 		}
 	}
@@ -346,7 +366,7 @@ public final class WeightsJob {
 		}
 		StringBuilder b = new StringBuilder();
 		for (Map.Entry<String, State> e : state.entrySet()) {
-			b.append(e.getKey()).append('\t').append(e.getValue().crawled()).append('\t').append(e.getValue().plain() ? 1 : 0).append('\n');
+			b.append(e.getKey()).append('\t').append(e.getValue().crawled()).append('\t').append(e.getValue().plain() ? 1 : 0).append("\t2\n");
 		}
 		Files.writeString(dir.resolve("state.tsv"), b.toString());
 	}
@@ -360,7 +380,7 @@ public final class WeightsJob {
 		// fetches on items of each price range across the whole auction house ...
 		Weights none = Weights.EMPTY;
 		Map<String, List<double[]>> seen = new TreeMap<>(); // kind -> {tier, weight, sales with it}
-		forEachItem(book, now, none, (key, fit) -> {
+		forEachItem(book, now, none, (key, fit, features, prices, ends) -> {
 			if (fit.item().n() < 40) return;
 			int tier = Weights.tier(fit.item().price());
 			fit.item().classes().forEach((kind, weight) -> {
@@ -392,22 +412,23 @@ public final class WeightsJob {
 		// leans on what that upgrade fetches on similar items.
 		Weights priors = new Weights(now, sales, tiers, Map.of());
 		Map<String, Weights.Item> items = new TreeMap<>();
-		forEachItem(book, now, priors, (key, fit) -> {
+		forEachItem(book, now, priors, (key, fit, features, prices, ends) -> {
 			Weights.Item item = fit.item();
-			if (item.classes().isEmpty() && item.flat().isEmpty()) return; // sold copies never had an upgrade
 			Map<String, Double> kinds = new TreeMap<>();
 			item.classes().forEach((kind, weight) -> {
 				if (Math.abs(weight - priors.prior(kind, item.price())) >= 0.03) kinds.put(kind, weight);
 			});
 			// A single upgrade's weight was written relative to its kind: keep the kind if any of them is kept.
 			for (String feature : item.features().keySet()) kinds.putIfAbsent(Weights.kindOf(feature), item.classes().get(Weights.kindOf(feature)));
-			items.put(key, new Weights.Item(item.n(), item.price(), kinds, item.features(), item.flat()));
+			Weights.Item kept = new Weights.Item(item.n(), item.price(), kinds, item.features(), item.flat(), item.levels());
+			// What a plain copy goes for now, measured with exactly the weights the mod will read.
+			items.put(key, kept.withBase(Weights.base(priors.model(kept, kept.price()), features, prices, ends, now)));
 		});
 		return new Weights(now, sales, tiers, items);
 	}
 
 	private interface FitSink {
-		void accept(String key, Weights.Fit fit);
+		void accept(String key, Weights.Fit fit, List<Map<String, Double>> features, double[] prices, long[] ends);
 	}
 
 	private void forEachItem(PriceBook book, long now, Weights priors, FitSink sink) {
@@ -419,12 +440,20 @@ public final class WeightsJob {
 			}
 			for (Map.Entry<String, List<PriceBook.Sale>> e : byKey.entrySet()) {
 				List<PriceBook.Sale> sales = e.getValue();
-				if (sales.size() < MIN_SALES) continue;
+				boolean plain = sales.stream().allMatch(x -> book.upgrades(x.info()).isEmpty());
+				if (sales.size() < (plain ? PLAIN_MIN_SALES : MIN_SALES)) continue;
+				// Pets: first what the pet sells for at each level, which then is the "cost" of its level.
+				double[][] curve = e.getKey().startsWith("PET_") ? levelCurve(sales) : null;
 				List<Map<String, Double>> features = new ArrayList<>(sales.size());
 				double[] prices = new double[sales.size()];
 				long[] ends = new long[sales.size()];
 				for (int i = 0; i < prices.length; i++) {
-					features.add(book.upgrades(sales.get(i).info()));
+					Map<String, Double> f = book.upgrades(sales.get(i).info());
+					if (curve != null) {
+						f = new HashMap<>(f);
+						f.put("pet level", Weights.interpolate(curve, sales.get(i).info().petLevel()));
+					}
+					features.add(f);
 					prices[i] = sales.get(i).price();
 					ends[i] = sales.get(i).end();
 				}
@@ -432,9 +461,22 @@ public final class WeightsJob {
 				Arrays.sort(sorted);
 				double typical = sorted[sorted.length / 2];
 				Weights.Fit fit = Weights.fit(features, prices, ends, now, kind -> priors.prior(kind, typical));
-				if (fit != null) sink.accept(e.getKey(), fit);
+				if (fit != null) sink.accept(e.getKey(), new Weights.Fit(fit.item().withLevels(curve), fit.support()), features, prices, ends);
 			}
 		}
+	}
+
+	/** Price by level from the pets sold without a held item, skin or candy (all of them if those are few). */
+	private static double[][] levelCurve(List<PriceBook.Sale> sales) {
+		List<PriceBook.Sale> clean = sales.stream().filter(s -> s.info().parts().isEmpty() && s.info().traits().isEmpty()).toList();
+		List<PriceBook.Sale> use = clean.size() >= 20 ? clean : sales;
+		int[] levels = new int[use.size()];
+		double[] prices = new double[use.size()];
+		for (int i = 0; i < levels.length; i++) {
+			levels[i] = use.get(i).info().petLevel();
+			prices[i] = use.get(i).price();
+		}
+		return Weights.levelCurve(levels, prices);
 	}
 
 	/** A readable summary of the file, for checking by eye. */
@@ -449,8 +491,8 @@ public final class WeightsJob {
 		b.append("\nThe 60 items with the most sales:\n");
 		w.items().entrySet().stream().sorted((x, y) -> y.getValue().n() - x.getValue().n()).limit(60).forEach(e -> {
 			Weights.Item i = e.getValue();
-			b.append(String.format("  %-34s %5d sales, typical %8s  kinds %s%n      single upgrades %s%n      no price tag %s%n", e.getKey(), i.n(),
-					Coins.format(i.price()), new TreeMap<>(i.classes()), new TreeMap<>(i.features()), new TreeMap<>(i.flat())));
+			b.append(String.format("  %-34s %5d sales, typical %8s, plain copy %8s  kinds %s%n      single upgrades %s%n      no price tag %s%n", e.getKey(), i.n(),
+					Coins.format(i.price()), Coins.format(i.base()), new TreeMap<>(i.classes()), new TreeMap<>(i.features()), new TreeMap<>(i.flat())));
 		});
 		return b.toString();
 	}

@@ -423,6 +423,9 @@ public class SbFlipperClient implements ClientModInitializer {
 		} else {
 			hover.append(Chat.text("\n  No similar sales in 30 days", ChatFormatting.DARK_GRAY));
 		}
+		if (est != null && !Double.isNaN(est.anchor())) {
+			hover.append(Chat.text("\n  Plain copy + upgrades: " + Coins.format(est.anchor()), ChatFormatting.GRAY));
+		}
 		hover.append(Chat.text("\nLikely resale: " + Coins.format(f.resale()), ChatFormatting.GOLD));
 		if (!f.checked()) {
 			hover.append(Chat.text("\n  Cautious: not checked against sold prices yet", ChatFormatting.DARK_GRAY));

@@ -190,6 +190,11 @@ public record ItemInfo(String key, int count, int petLevel, boolean recomb, int 
 		if (extra.get("winning_bid") instanceof Number bid && bid.doubleValue() > 0) traits.add("paid " + paidBand(bid.doubleValue()));
 		int cake = Nbt.intValue(extra.get("new_years_cake"), 0);
 		if (cake > 0) traits.add("year " + cake);
+		// A Crown of Avarice sells for more the more coins it has swallowed: a full one (1B) for about
+		// twice an empty one.
+		if (extra.get("collected_coins") instanceof Number coins && coins.doubleValue() >= 250e6) {
+			traits.add(coins.doubleValue() >= 1e9 ? "1B coins collected" : "250M+ coins collected");
+		}
 		if (extra.get("party_hat_color") instanceof String color) traits.add("hat " + color);
 		if (extra.get("party_hat_emoji") instanceof String emoji) traits.add("emoji " + emoji);
 

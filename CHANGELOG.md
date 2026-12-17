@@ -2,6 +2,26 @@
 
 Each `## <version>` section becomes the release notes shown in-game when that version comes out.
 
+## 0.8.0
+- Fewer fake flips: one seller's joke price (a dragon helmet listed for 3.7B) no longer makes the same
+  item at a normal price look like a huge bargain. Every value is now held against a yardstick: what
+  a plain copy sells for plus what each upgrade is worth on that item. On today's auction house the
+  flips found from listings alone went from about 2,000 to about 800, and the billion-coin ones at the
+  top of the list are gone.
+- That yardstick comes with the daily weights file, so the flipper has real sold prices for an item
+  before it has looked up a single sale. Values that come out more than 1.5 times too high fell from
+  11.6% to 6.1% of cases, measured on 52,000 real sales.
+- Values follow the market faster: the sold price now comes from the last half day of similar sales when
+  there are enough of them, and only reaches back 2 or 10 days for items that sell slowly. A price that
+  dropped this morning no longer looks like a bargain against last week's sales.
+- Pets are priced by level from what each level really sold for. A level 1 pet is no longer valued
+  like a level 100 one.
+- Crown of Avarice: priced by the coins it has collected (a full one sells for about twice an empty one).
+- Flip profit now uses what an item really resells for, learned from a week of real flips. Items that
+  look very cheap resell below their full value. Alerts not yet checked against sold prices are more
+  cautious and say so in the hover. AH highlights use the same rule.
+- The typical miss of the sold-price estimate fell from 11.3% to 8%.
+
 ## 0.7.0
 - Upgrade weights: what an upgrade adds now depends on the item it is on. For every item, the weight
   of every upgrade (the share of its cost that buyers really pay for it there) is learned from sold

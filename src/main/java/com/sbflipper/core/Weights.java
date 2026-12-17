@@ -62,9 +62,101 @@ public final class Weights {
 	 * @param classes  weight per kind of upgrade ("enchant", "gem", "recomb" ...)
 	 * @param features weight of single upgrades that differ from their kind (key: the upgrade's id)
 	 * @param flat     coins added (or taken off) by upgrades and traits that have no price tag
+	 * @param levels   pets only: what the pet sells for at each level, as {levels, prices} (null if unknown)
+	 * @param base     what a copy without any upgrade went for in the newest sales, so that base + the
+	 *                 worth of a copy's upgrades is what that copy should go for (NaN if unknown)
 	 */
-	public record Item(int n, double price, Map<String, Double> classes, Map<String, Double> features, Map<String, Double> flat) {
+	public record Item(int n, double price, Map<String, Double> classes, Map<String, Double> features, Map<String, Double> flat,
+			double[][] levels, double base) {
 		public static final Item NONE = new Item(0, 0, Map.of(), Map.of(), Map.of());
+
+		public Item(int n, double price, Map<String, Double> classes, Map<String, Double> features, Map<String, Double> flat) {
+			this(n, price, classes, features, flat, null, Double.NaN);
+		}
+
+		public Item(int n, double price, Map<String, Double> classes, Map<String, Double> features, Map<String, Double> flat, double[][] levels) {
+			this(n, price, classes, features, flat, levels, Double.NaN);
+		}
+
+		public Item withLevels(double[][] curve) {
+			return new Item(n, price, classes, features, flat, curve, base);
+		}
+
+		public Item withBase(double plain) {
+			return new Item(n, price, classes, features, flat, levels, plain);
+		}
+	}
+
+	/**
+	 * What a pet of this kind sells for at a level, from its sold auctions, or NaN if the file has no
+	 * price-by-level curve for it.
+	 */
+	public double levelPrice(String priceKey, int level) {
+		Item item = items.get(priceKey);
+		return item == null || item.levels() == null ? Double.NaN : interpolate(item.levels(), level);
+	}
+
+	/**
+	 * A pet's price by level, from sold copies. A higher level never sells for less, so the typical
+	 * price at each level is smoothed into a curve that only rises; levels nobody sold are read off the
+	 * line between their neighbours.
+	 *
+	 * @return {levels, prices}, or null with fewer than 8 sales
+	 */
+	public static double[][] levelCurve(int[] levels, double[] prices) {
+		if (levels.length < 8) return null;
+		TreeMap<Integer, List<Double>> byLevel = new TreeMap<>();
+		for (int i = 0; i < levels.length; i++) if (prices[i] > 0) byLevel.computeIfAbsent(levels[i], k -> new ArrayList<>()).add(prices[i]);
+		int n = byLevel.size();
+		if (n == 0) return null;
+		double[] level = new double[n], value = new double[n], weight = new double[n];
+		int i = 0;
+		for (Map.Entry<Integer, List<Double>> e : byLevel.entrySet()) {
+			List<Double> p = e.getValue();
+			p.sort(null);
+			level[i] = e.getKey();
+			value[i] = p.get(p.size() / 2);
+			weight[i++] = p.size();
+		}
+		// Pool neighbours until the curve only rises.
+		double[] blockValue = new double[n], blockWeight = new double[n];
+		int[] blockSize = new int[n];
+		int blocks = 0;
+		for (i = 0; i < n; i++) {
+			blockValue[blocks] = value[i];
+			blockWeight[blocks] = weight[i];
+			blockSize[blocks++] = 1;
+			while (blocks > 1 && blockValue[blocks - 2] > blockValue[blocks - 1]) {
+				double w = blockWeight[blocks - 2] + blockWeight[blocks - 1];
+				blockValue[blocks - 2] = (blockValue[blocks - 2] * blockWeight[blocks - 2] + blockValue[blocks - 1] * blockWeight[blocks - 1]) / w;
+				blockWeight[blocks - 2] = w;
+				blockSize[blocks - 2] += blockSize[blocks - 1];
+				blocks--;
+			}
+		}
+		// One point per pooled block, at the middle of the levels it covers (weighted by sales).
+		double[] outLevel = new double[blocks], outValue = new double[blocks];
+		int at = 0;
+		for (int b = 0; b < blocks; b++) {
+			double sum = 0, w = 0;
+			for (int k = 0; k < blockSize[b]; k++, at++) {
+				sum += level[at] * weight[at];
+				w += weight[at];
+			}
+			outLevel[b] = Math.round(sum / w);
+			outValue[b] = Math.round(blockValue[b]);
+		}
+		return new double[][]{outLevel, outValue};
+	}
+
+	/** A pet's price at a level, read off its price-by-level curve. */
+	public static double interpolate(double[][] curve, int level) {
+		double[] x = curve[0], y = curve[1];
+		if (level <= x[0]) return y[0];
+		for (int i = 1; i < x.length; i++) {
+			if (level <= x[i]) return y[i - 1] + (y[i] - y[i - 1]) * (level - x[i - 1]) / Math.max(1, x[i] - x[i - 1]);
+		}
+		return y[y.length - 1];
 	}
 
 	/** An item's weights with the fallbacks filled in: answers what any upgrade adds on that item. */
@@ -191,6 +283,15 @@ public final class Weights {
 	// Fitting
 
 	/**
+	 * A sale's price in a form that can be compared across copies when looking for junk prices: for a
+	 * pet, the price as a multiple of what its level usually goes for; otherwise the price itself.
+	 */
+	static double relativePrice(double price, Map<String, Double> features) {
+		Double level = features.get("pet level");
+		return level != null && level > 0 ? price / level : price;
+	}
+
+	/**
 	 * The result of a fit.
 	 *
 	 * @param support for each kind of upgrade, how many of the sales had it
@@ -219,9 +320,15 @@ public final class Weights {
 		double[] sorted = prices.clone();
 		Arrays.sort(sorted);
 		double median = sorted[total / 2];
+		// Gifts for a few coins and wild overpays are left out (for pets, judged against their level).
+		double[] relative = new double[total];
+		for (int i = 0; i < total; i++) relative[i] = relativePrice(prices[i], features.get(i));
+		double[] sortedRelative = relative.clone();
+		Arrays.sort(sortedRelative);
+		double middle = sortedRelative[total / 2];
 		List<Integer> rows = new ArrayList<>();
 		for (int i = 0; i < total; i++) {
-			if (prices[i] > 0 && prices[i] >= median * 0.1 && prices[i] <= median * 10) rows.add(i);
+			if (prices[i] > 0 && relative[i] >= middle * 0.1 && relative[i] <= middle * 10) rows.add(i);
 		}
 		int n = rows.size();
 		if (n < 8) return null;
@@ -440,6 +547,45 @@ public final class Weights {
 		return Math.max(0.01 * median, 1.4826 * off[n / 2]);
 	}
 
+	/**
+	 * What a copy without upgrades goes for, read off the newest sales with the weights in hand: what
+	 * is left of each price after the worth of its upgrades, and of those the middle one, newer sales
+	 * counting more. It looks back a day if enough was sold in it, otherwise 3, 10 or 30 days.
+	 *
+	 * @return NaN with fewer than five sales
+	 */
+	public static double base(Model model, List<Map<String, Double>> features, double[] prices, long[] ends, long now) {
+		int n = prices.length;
+		if (n < 5) return Double.NaN;
+		double[] rest = new double[n];
+		Integer[] order = new Integer[n];
+		for (int i = 0; i < n; i++) {
+			double worth = 0;
+			for (Map.Entry<String, Double> e : features.get(i).entrySet()) worth += model.worth(e.getKey(), e.getValue());
+			rest[i] = prices[i] - worth;
+			order[i] = i;
+		}
+		double span = 30;
+		for (double days : new double[]{1, 3, 10}) {
+			double fresh = 0;
+			for (int i = 0; i < n; i++) fresh += Math.exp(-Math.max(0, now - ends[i]) / (days * DAY));
+			if (fresh >= 15) {
+				span = days;
+				break;
+			}
+		}
+		double[] weight = new double[n];
+		double total = 0;
+		for (int i = 0; i < n; i++) total += weight[i] = Math.exp(-Math.max(0, now - ends[i]) / (span * DAY));
+		Arrays.sort(order, (x, y) -> Double.compare(rest[x], rest[y]));
+		double seen = 0;
+		for (int i : order) {
+			seen += weight[i];
+			if (seen >= total / 2) return rest[i];
+		}
+		return rest[order[n - 1]];
+	}
+
 	// ---------------------------------------------------------------------------------------------
 	// The file
 
@@ -459,8 +605,18 @@ public final class Weights {
 		if (root.has("items")) {
 			for (Map.Entry<String, JsonElement> e : root.getAsJsonObject("items").entrySet()) {
 				JsonObject o = e.getValue().getAsJsonObject();
+				double[][] levels = null;
+				if (o.has("lv")) {
+					var arr = o.getAsJsonArray("lv");
+					levels = new double[2][arr.size()];
+					for (int i = 0; i < arr.size(); i++) {
+						levels[0][i] = arr.get(i).getAsJsonArray().get(0).getAsDouble();
+						levels[1][i] = arr.get(i).getAsJsonArray().get(1).getAsDouble();
+					}
+					if (arr.isEmpty()) levels = null;
+				}
 				items.put(e.getKey(), new Item(o.get("n").getAsInt(), o.has("p") ? o.get("p").getAsDouble() : 0,
-						numbers(o, "c"), numbers(o, "w"), numbers(o, "f")));
+						numbers(o, "c"), numbers(o, "w"), numbers(o, "f"), levels, o.has("b") ? o.get("b").getAsDouble() : Double.NaN));
 			}
 		}
 		return new Weights(root.has("time") ? root.get("time").getAsLong() : 0, root.has("sales") ? root.get("sales").getAsLong() : 0,
@@ -495,9 +651,20 @@ public final class Weights {
 			JsonObject o = new JsonObject();
 			o.addProperty("n", item.n());
 			o.addProperty("p", Math.round(item.price()));
+			if (!Double.isNaN(item.base())) o.addProperty("b", Math.round(item.base()));
 			put(o, "c", item.classes());
 			put(o, "w", item.features());
 			put(o, "f", item.flat());
+			if (item.levels() != null) {
+				var arr = new com.google.gson.JsonArray();
+				for (int i = 0; i < item.levels()[0].length; i++) {
+					var point = new com.google.gson.JsonArray();
+					point.add((long) item.levels()[0][i]);
+					point.add((long) item.levels()[1][i]);
+					arr.add(point);
+				}
+				o.add("lv", arr);
+			}
 			all.add(e.getKey(), o);
 		}
 		root.add("items", all);

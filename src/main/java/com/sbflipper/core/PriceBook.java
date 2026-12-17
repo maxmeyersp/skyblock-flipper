@@ -49,9 +49,16 @@ public final class PriceBook {
 	 *                    together; NaN if it has no priced upgrades
 	 * @param weightSales how many sales the item's upgrade weights were learned from (0 = none: the
 	 *                    weights are those of similarly priced items)
+	 * @param soldLow     a quarter of the similar sold copies went for less than this (adjusted like
+	 *                    {@code sold}; NaN without sales)
+	 * @param soldHigh    a quarter of them went for more than this
+	 * @param soldPerDay  how many similar copies sell per day (0 without sales)
+	 * @param anchor      the yardstick: what the item goes for overall, moved to this copy's upgrades by
+	 *                    the weights (from all its sales, or without sales from the cheapest listing)
 	 */
 	public record Estimate(double lbin, double lbinListed, double lbinMatch, int lbinCount, double sold, int soldCount,
-			double soldMatch, int soldTotal, double cap, double upgradeRate, int weightSales) {}
+			double soldMatch, int soldTotal, double cap, double upgradeRate, int weightSales, double soldLow, double soldHigh,
+			double soldPerDay, double anchor) {}
 
 	/**
 	 * @param total     estimated value of the whole stack
@@ -116,7 +123,21 @@ public final class PriceBook {
 	 * real sales: 2 gave the smallest errors without leaning on thin data.
 	 */
 	private static final double SOLD_WEIGHT = 2;
+	/** Look-back spans for sold prices, in days, shortest first, and how many similar sales make a span enough. */
+	private static final double[] SPANS = {0.5, 2, 10};
+	private static final double FRESH_ENOUGH = 4;
 
+	/**
+	 * How much the yardstick (the item's overall price moved to this copy's upgrades) counts next to
+	 * the similar sold copies (up to {@link #SOLD_WEIGHT}) and the similar listings (up to 1). Checked
+	 * on 52,000 real sales together with {@link #ASK_REACH}: values more than three times too high fell
+	 * by a third with sales loaded and by two thirds without, at no cost in the typical miss.
+	 */
+	private static final double ANCHOR_WEIGHT = 0.3;
+	/** The same for the yardstick from the weights file when no sales are loaded: it is all the sold prices there are. */
+	private static final double FILE_ANCHOR_WEIGHT = 1;
+	/** How far above the sold side an asking price may pull, per similar listing (up to six of them). */
+	private static final double ASK_REACH = 0.25;
 	/** A listing or sale being compared with the item. */
 	private record Comparable(double price, double distance, double adjusted, long end) {}
 
@@ -188,6 +209,14 @@ public final class PriceBook {
 	 *                    isn't known (NaN if it isn't listed)
 	 */
 	public Valuation value(ItemInfo info, String excludeUuid, List<Sale> sales, double selfPrice) {
+		return value(info, excludeUuid, sales, selfPrice, System.currentTimeMillis());
+	}
+
+	/**
+	 * The same, as seen at another moment: sales count by their age at {@code now}. Used to check the
+	 * values against history (what would the mod have said just before this copy sold?).
+	 */
+	public Valuation value(ItemInfo info, String excludeUuid, List<Sale> sales, double selfPrice, long now) {
 		int count = info.count();
 		double npc = data.npcSell(info.key()) * count;
 
@@ -218,13 +247,19 @@ public final class PriceBook {
 		double base = listings.isEmpty() ? Double.NaN : listings.get(0).unitPrice(); // sorted cheapest first
 
 		// Recent sales with sensible prices (gifts for 1 coin and the like are left out).
-		long now = System.currentTimeMillis();
 		List<Sale> sold = new ArrayList<>();
 		if (sales != null) {
-			double median = medianPrice(sales);
-			for (Sale s : sales) {
-				if (s.end() < now - 30 * DAY || s.price() <= 0) continue;
-				if (s.price() < median * 0.1 || s.price() > median * 10) continue;
+			// "Sensible" is judged per level for pets: a level 1 pet at a thirtieth of the level 100
+			// price is not a gift, it is a level 1 pet.
+			double[] relative = new double[sales.size()];
+			for (int i = 0; i < relative.length; i++) relative[i] = Weights.relativePrice(sales.get(i).price(), featuresOf(sales.get(i)));
+			double[] sorted = relative.clone();
+			java.util.Arrays.sort(sorted);
+			double median = sorted.length == 0 ? 0 : sorted[sorted.length / 2];
+			for (int i = 0; i < relative.length; i++) {
+				Sale s = sales.get(i);
+				if (s.end() < now - 30 * DAY || s.end() > now || s.price() <= 0) continue;
+				if (relative[i] < median * 0.1 || relative[i] > median * 10) continue;
 				sold.add(s);
 			}
 		}
@@ -264,7 +299,20 @@ public final class PriceBook {
 		}
 
 		// Average sold price of the most similar sold copies.
-		double soldPrice = Double.NaN, soldMatch = 0;
+		// The steady yardstick everything else is held against: what the item goes for overall, moved to
+		// this copy's upgrades by the weights. From all its sales if there are some, else the cheapest
+		// listing plus what this copy's upgrades are worth here.
+		// (Not for pets: without a price-by-level curve their level is priced as a whole pet, not as an extra.)
+		double anchor = Double.isNaN(base) || info.isPet() ? Double.NaN : Math.max(base * 0.3, base + mineTotal);
+		// Better, and there before any sales are loaded: the weights file knows what a plain copy sold for.
+		Weights.Item learned = market.model().item();
+		boolean anchorSold = market.basis() == weights && learned != null && !Double.isNaN(learned.base());
+		if (anchorSold) anchor = Math.max(learned.price() * 0.02, learned.base() + mineTotal);
+		// A trait nobody has put a price on yet (a new skin, a rare variant): the yardstick is blind to
+		// what this copy is, so only copies like it can say what it goes for.
+		boolean blind = false;
+		for (String feature : mine.keySet()) blind |= feature.startsWith("trait:") && !market.model().knows(feature);
+		double soldPrice = Double.NaN, soldMatch = 0, soldLow = Double.NaN, soldHigh = Double.NaN, soldPerDay = 0;
 		int soldCount = 0;
 		if (!sold.isEmpty()) {
 			List<Comparable> found = new ArrayList<>(sold.size());
@@ -279,11 +327,38 @@ public final class PriceBook {
 			double width = Math.max(0.005 * ref, distances[Math.min(2, distances.length - 1)]);
 			double[] weights = new double[found.size()];
 			for (int i = 0; i < weights.length; i++) {
-				Comparable c = found.get(i);
-				double near = c.distance() / width;
-				weights[i] = Math.exp(-(now - c.end()) / (10.0 * DAY)) / (1 + near * near * near * near);
+				double near = found.get(i).distance() / width;
+				weights[i] = 1 / (1 + near * near * near * near);
 			}
-			double middle = weightedMedian(found, weights);
+			// How far back to look: prices move (a Dolphin pet fell from 1.5M to 200k within a week), so if
+			// enough similar copies sold in the last hours, older sales hardly count. Only when recent
+			// ones are too few does the look-back widen, to 2 and then 10 days.
+			double span = SPANS[SPANS.length - 1];
+			for (double days : SPANS) {
+				double fresh = 0;
+				for (int i = 0; i < weights.length; i++) fresh += weights[i] * Math.exp(-(now - found.get(i).end()) / (days * DAY));
+				if (fresh >= FRESH_ENOUGH) {
+					span = days;
+					break;
+				}
+			}
+			for (int i = 0; i < weights.length; i++) weights[i] *= Math.exp(-(now - found.get(i).end()) / (span * DAY));
+			double wide = wideSold(found, sold, mineTotal, market, now, span);
+			if (!Double.isNaN(wide)) {
+				anchor = wide;
+				anchorSold = false; // counted next to the similar sold copies it is made of
+			}
+			double middle = quantile(found, weights, 0.5);
+			soldLow = quantile(found, weights, 0.25);
+			soldHigh = quantile(found, weights, 0.75);
+			// Similar copies sold per day, over the days the sales on record cover.
+			long oldest = now;
+			int similar = 0;
+			for (Comparable c : found) {
+				oldest = Math.min(oldest, c.end());
+				if (c.distance() <= width) similar++;
+			}
+			soldPerDay = similar / Math.max(1.0, (now - oldest) / (double) DAY);
 			double sum = 0, weight = 0, gap = 0;
 			for (int i = 0; i < weights.length; i++) {
 				Comparable c = found.get(i);
@@ -300,18 +375,32 @@ public final class PriceBook {
 		}
 
 		double unit;
-		boolean haveSold = !Double.isNaN(soldPrice), haveBin = !Double.isNaN(lbin);
-		if (haveSold && haveBin) {
-			double ws = Math.max(0.05, SOLD_WEIGHT * soldMatch * Math.min(1, soldCount / 4.0)), wb = Math.max(0.05, lbinMatch);
-			// An asking price above what copies like it sell for is one seller's hope, and counts for
-			// little unless several sellers ask that much. Below the sold price it counts in full:
-			// the next buyer takes the cheaper one.
-			if (lbin > soldPrice) wb *= Math.max(0.15, Math.min(1, lbinCount / 6.0));
-			unit = (ws * soldPrice + wb * lbin) / (ws + wb);
+		boolean haveSold = !Double.isNaN(soldPrice), haveBin = !Double.isNaN(lbin), haveAnchor = !Double.isNaN(anchor) && !blind;
+		// What sales say: the most similar sold copies, counted by how similar and how many they are,
+		// steadied by the yardstick (which matters most when the similar ones are few or not that similar).
+		double ws = haveSold ? Math.max(0.05, SOLD_WEIGHT * soldMatch * Math.min(1, soldCount / 4.0)) : 0;
+		// With several sold copies just like this one the yardstick has nothing to add.
+		double wa = !haveAnchor ? 0 : anchorSold && !haveSold ? FILE_ANCHOR_WEIGHT
+				: ANCHOR_WEIGHT * (1 - (haveSold ? soldMatch * Math.min(1, soldCount / 4.0) : 0));
+		double steady = ws + wa > 0 ? (ws * (haveSold ? soldPrice : 0) + wa * (haveAnchor ? anchor : 0)) / (ws + wa) : Double.NaN;
+		if (haveBin && !Double.isNaN(steady)) {
+			double wb = Math.max(0.05, lbinMatch), asked = lbin;
+			// An asking price above what copies like it go for is one seller's hope (or joke: a 3.7B
+			// dragon helmet), and counts for little unless several sellers ask that much; each similar
+			// listing lets it reach a bit further above. Below, it counts in full: the next buyer takes
+			// the cheaper one.
+			if (lbin > steady) {
+				wb *= Math.max(0.15, Math.min(1, lbinCount / 6.0));
+				// (No such limit for a copy with a trait nobody has priced, unless copies like it have
+				// sold: a Year 1 cake is not a joke because other cakes sell for 5M.)
+				boolean known = !blind || soldMatch * Math.min(1, soldCount / 4.0) >= 0.5;
+				if (known) asked = Math.min(lbin, steady * (1 + ASK_REACH * Math.min(lbinCount, 6)));
+			}
+			unit = ((ws + wa) * steady + wb * asked) / (ws + wa + wb);
 		} else if (haveBin) {
 			unit = lbin;
-		} else if (haveSold) {
-			unit = soldPrice; // nothing listed right now: go by what it sold for
+		} else if (!Double.isNaN(steady)) {
+			unit = steady; // nothing listed right now: go by what it sold for
 		} else if (mineTotal > 0) {
 			unit = mineTotal;
 		} else {
@@ -332,8 +421,25 @@ public final class PriceBook {
 		lines.sort((a, b) -> Double.compare(Math.max(b.coins(), Math.abs(b.worth())), Math.max(a.coins(), Math.abs(a.worth()))));
 		Estimate est = new Estimate(lbin * count, lbinListed * count, lbinMatch, lbinCount, soldPrice * count, soldCount, soldMatch,
 				sales == null ? -1 : sold.size(), cap * count, mineCost > 0 ? Math.max(0, mineTotal) / mineCost : Double.NaN,
-				market.model().item().n());
+				market.model().item().n(), soldLow * count, soldHigh * count, soldPerDay, anchor * count);
 		return new Valuation(total, "AH", Double.isNaN(base) ? 0 : base * count, Double.NaN, listings.size(), lines, est);
+	}
+
+	/**
+	 * The middle of all the item's sales, each one moved to this copy's upgrades by the weights, over
+	 * the same look-back as the similar sold copies. NaN with fewer than five sales.
+	 */
+	private double wideSold(List<Comparable> found, List<Sale> sold, double mineTotal, Market market, long now, double span) {
+		if (found.size() < 5) return Double.NaN;
+		List<Comparable> moved = new ArrayList<>(found.size());
+		double[] weights = new double[found.size()];
+		for (int i = 0; i < found.size(); i++) {
+			Comparable c = found.get(i);
+			double price = Math.max(c.price() * 0.05, c.price() + mineTotal - market.total(featuresOf(sold.get(i))));
+			moved.add(new Comparable(c.price(), c.distance(), price, c.end()));
+			weights[i] = Math.exp(-(now - c.end()) / (span * DAY));
+		}
+		return quantile(moved, weights, 0.5);
 	}
 
 	/** "trait:shiny" -> "Shiny", "ETHERWARP_CONDUIT" -> "Etherwarp Conduit" */
@@ -366,7 +472,8 @@ public final class PriceBook {
 		return prices[prices.length / 2];
 	}
 
-	private static double weightedMedian(List<Comparable> items, double[] weights) {
+	/** The adjusted price below which the given share of the comparables lies, each counted by its weight. */
+	private static double quantile(List<Comparable> items, double[] weights, double share) {
 		Integer[] order = new Integer[items.size()];
 		double totalWeight = 0;
 		for (int i = 0; i < order.length; i++) {
@@ -377,7 +484,7 @@ public final class PriceBook {
 		double seen = 0;
 		for (int i : order) {
 			seen += weights[i];
-			if (seen >= totalWeight / 2) return items.get(i).adjusted();
+			if (seen >= totalWeight * share) return items.get(i).adjusted();
 		}
 		return items.get(order[order.length - 1]).adjusted();
 	}
@@ -478,11 +585,14 @@ public final class PriceBook {
 	}
 
 	/**
-	 * What a pet's level is worth: the cheapest listing of that pet at this level or higher
-	 * (nobody pays more for a lower level). 0 if no such pet is listed.
+	 * What a pet's level is worth. Best: what pets of that kind really sold for at that level (the
+	 * price-by-level curve in the weights file). Without it: the cheapest listing of that pet at this
+	 * level or higher (nobody pays more for a lower level), 0 if no such pet is listed.
 	 */
 	private double petLevelWorth(String key, int level) {
 		return petLevelCache.computeIfAbsent(key + ":" + level, id -> {
+			double sold = weights.levelPrice(key, level);
+			if (!Double.isNaN(sold)) return sold;
 			double best = 0;
 			for (Auctions.Listing l : auctions.of(key)) {
 				if (l.info().petLevel() >= level) return l.unitPrice(); // sorted cheapest first

@@ -116,6 +116,9 @@ final class TooltipValues {
 				} else {
 					out.add(Component.literal("  Similar sold: no sales in 30 days").withStyle(ChatFormatting.DARK_GRAY));
 				}
+				if (!Double.isNaN(est.anchor())) {
+					out.add(line("Plain copy + upgrades", est.anchor()).append(Component.literal(" (the yardstick)").withStyle(ChatFormatting.DARK_GRAY)));
+				}
 				if (!Double.isNaN(est.cap()) && est.cap() <= v.total() * 1.0001) {
 					out.add(Component.literal("  Capped: one at least as good is listed at " + Coins.format(est.cap())).withStyle(ChatFormatting.DARK_GRAY));
 				}
