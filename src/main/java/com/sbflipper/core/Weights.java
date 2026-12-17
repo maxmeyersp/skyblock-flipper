@@ -360,7 +360,9 @@ public final class Weights {
 		List<Column> round1 = new ArrayList<>();
 		for (Map.Entry<String, Column> e : kinds.entrySet()) {
 			Column c = e.getValue();
-			c.prior = cap(e.getKey().equals("pet level") ? 1 : prior.applyAsDouble(e.getKey()), c, median);
+			// A pet's level is not an extra on top of the pet: its "cost" is what pets of that level sell
+			// for, so it starts at full weight however cheap the typical (low-level) pet is.
+			c.prior = e.getKey().equals("pet level") ? 1 : cap(prior.applyAsDouble(e.getKey()), c, median);
 			c.max = MAX_WEIGHT;
 			c.penalty = KIND_DOUBT * c.meanSquare(rho);
 			c.width = 0.35;
@@ -372,7 +374,8 @@ public final class Weights {
 		List<Column> round2 = new ArrayList<>();
 		for (Map.Entry<String, Column> e : singles.entrySet()) {
 			Column c = e.getValue();
-			c.prior = cap(kinds.get(kindOf(e.getKey())).weight, c, median);
+			double kind = kinds.get(kindOf(e.getKey())).weight;
+			c.prior = e.getKey().equals("pet level") ? kind : cap(kind, c, median);
 			c.max = MAX_WEIGHT;
 			c.penalty = SINGLE_DOUBT * c.meanSquare(rho);
 			c.width = 0.25;
