@@ -64,7 +64,12 @@ public final class WeightsJob {
 	private static final long PLAIN_RECHECK = 2 * DAY;
 	private static final int PLAIN_KEEP = 60, PLAIN_MIN_SALES = 10;
 	private static final long RECHECK = 20 * HOUR;
-	private static final java.util.Set<String> REREAD = java.util.Set.of("CROWN_OF_AVARICE");
+	/**
+	 * Goes up whenever ItemInfo reads something new off an item that changes its price.
+	 * 2 (0.8.0): plain items keep their newest sales; Crown of Avarice coins collected.
+	 * 3 (0.8.2): kill counters and unlocked gemstone slots.
+	 */
+	private static final int FORMAT = 3;
 
 	/** When an item was last read, and whether any of its sold copies had an upgrade. */
 	private record State(long crawled, boolean plain) {}
@@ -136,6 +141,7 @@ public final class WeightsJob {
 			if (tag != null) listed.merge(tag, 1, Integer::sum);
 		}
 		for (String tag : store.keySet()) listed.putIfAbsent(tag, 0);
+		for (String tag : state.keySet()) listed.putIfAbsent(tag, 0); // read before, nothing listed right now
 		long now = System.currentTimeMillis();
 		List<String> due = new ArrayList<>();
 		for (String tag : listed.keySet()) {
@@ -341,15 +347,18 @@ public final class WeightsJob {
 				String[] f = line.split("\t");
 				if (f.length < 3) continue;
 				boolean plain = f[2].equals("1");
-				// Items whose sales are read differently since 0.8.0 (a new trait) start over.
-				if (f.length < 4 && REREAD.contains(f[0])) {
+				int format = f.length >= 4 ? Integer.parseInt(f[3]) : 1;
+				// Sales are stored already read into upgrades and traits. When the mod learns to read
+				// something new off an item (FORMAT goes up), sales stored before that lack it, so the
+				// item starts over: its stored sales are dropped and it is read again (the history
+				// service reaches a week back).
+				if (format < FORMAT) {
 					store.remove(f[0]);
 					newest.remove(f[0]);
+					state.put(f[0], new State(0, plain));
 					continue;
 				}
-				// Up to 0.7.0 the sales of plain items were thrown away (rows without the "2" mark):
-				// those items are read again now, to keep their newest sales.
-				state.put(f[0], new State(plain && f.length < 4 ? 0 : Long.parseLong(f[1]), plain));
+				state.put(f[0], new State(Long.parseLong(f[1]), plain));
 			}
 		}
 	}
@@ -366,7 +375,7 @@ public final class WeightsJob {
 		}
 		StringBuilder b = new StringBuilder();
 		for (Map.Entry<String, State> e : state.entrySet()) {
-			b.append(e.getKey()).append('\t').append(e.getValue().crawled()).append('\t').append(e.getValue().plain() ? 1 : 0).append("\t2\n");
+			b.append(e.getKey()).append('\t').append(e.getValue().crawled()).append('\t').append(e.getValue().plain() ? 1 : 0).append('\t').append(FORMAT).append('\n');
 		}
 		Files.writeString(dir.resolve("state.tsv"), b.toString());
 	}
