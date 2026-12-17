@@ -41,6 +41,13 @@ public final class MarketService {
 	private static final long BAZAAR_TTL = 60_000;
 	private static final int MAX_ALERTS_PER_UPDATE = 8;
 	private static final long STATIC_TTL = 24L * 60 * 60 * 1000;
+	/**
+	 * What each upgrade is worth on each item. Rebuilt once a day by a job in the mod's repository from
+	 * the sold auctions of the last weeks; the mod only fetches the finished file (a few hundred KB),
+	 * keeps it on disk and looks for a newer one once a day.
+	 */
+	private static final String WEIGHTS_URL = "https://github.com/" + Updater.REPO + "/releases/download/data/weights.json.gz";
+	private static final long WEIGHTS_TTL = 20L * 60 * 60 * 1000;
 	/** While the new page is due: ask four times a second. If it is very late, ease off to once a second. */
 	private static final long FAST_PROBE_MS = 250;
 	private static final long FAST_PROBE_WINDOW = 20_000;
@@ -67,6 +74,8 @@ public final class MarketService {
 	private long fullScanAt;
 	private StaticData data;
 	private long dataAt;
+	private Weights weights = Weights.EMPTY;
+	private long weightsCheckAt;
 	private boolean partialStatic;
 	private long retryAfter;
 	private String pageZeroModified;
@@ -187,6 +196,14 @@ public final class MarketService {
 				}
 			}
 		}
+		if (now >= weightsCheckAt) {
+			weightsCheckAt = now + 30 * 60_000L;
+			Weights loaded = loadWeights();
+			if (loaded != null && loaded.time() != weights.time()) {
+				weights = loaded;
+				changed = true;
+			}
+		}
 		if (bazaar == null || now - bazaarAt >= BAZAAR_TTL) {
 			try {
 				bazaar = Bazaar.parse(http.get(BAZAAR_URL));
@@ -209,7 +226,7 @@ public final class MarketService {
 			}
 		}
 		if (changed && bazaar != null && auctions != null) {
-			book = new PriceBook(bazaar, auctions, data);
+			book = new PriceBook(bazaar, auctions, data, weights);
 			if (ok) lastError = "";
 		}
 		if (fresh != null && settings.liveFlips && book != null) notifyFlips(fresh);
@@ -246,6 +263,33 @@ public final class MarketService {
 			partialStatic = false;
 		}
 		return result;
+	}
+
+	/**
+	 * The upgrade weights: from disk, after fetching a newer file if the one on disk is about a day old.
+	 * Never fails: without a file the mod works the weights out itself from each item's recent sales.
+	 */
+	private Weights loadWeights() {
+		Path file = cacheDir.resolve("weights.json.gz");
+		try {
+			Files.createDirectories(cacheDir);
+			if (!Files.exists(file) || System.currentTimeMillis() - Files.getLastModifiedTime(file).toMillis() >= WEIGHTS_TTL) {
+				http.download(WEIGHTS_URL, file);
+			}
+		} catch (IOException | RuntimeException ignored) {
+			// not published yet or no connection: use the file from last time, if any
+		}
+		if (!Files.exists(file)) return null;
+		try (InputStream in = new java.util.zip.GZIPInputStream(Files.newInputStream(file))) {
+			return Weights.parse(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+		} catch (IOException | RuntimeException e) {
+			return null;
+		}
+	}
+
+	/** The upgrade weights in use (empty until the file has loaded). */
+	public Weights weights() {
+		return weights;
 	}
 
 	private static boolean stale(Path file) throws IOException {
@@ -325,7 +369,7 @@ public final class MarketService {
 		}
 		if (!fresh.isEmpty() || !ended.isEmpty()) {
 			auctions = auctions.with(fresh, ended);
-			book = new PriceBook(bazaar, auctions, data);
+			book = new PriceBook(bazaar, auctions, data, weights);
 		}
 	}
 

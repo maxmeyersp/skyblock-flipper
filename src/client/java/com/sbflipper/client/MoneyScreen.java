@@ -1,6 +1,8 @@
 package com.sbflipper.client;
 
+import com.sbflipper.core.PriceBook;
 import com.sbflipper.core.Settings;
+import com.sbflipper.core.Weights;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.Screen;
 
@@ -71,5 +73,17 @@ final class MoneyScreen extends PanelScreen {
 		g.text(font, "/sbflip ah, crafts, forge", rightX + 7, cardTop + 116, MUTED, false);
 		g.text(font, "/sbflip help lists them all", rightX + 7, cardTop + 128, FAINT, false);
 		g.text(font, "Sales history from sky.coflnet.com", x0 + 12, panelBottom() - 17, FAINT, false);
+		// Upgrade weights: how many items the daily file covers and how old it is.
+		PriceBook book = SbFlipperClient.currentPrices();
+		Weights w = book == null ? Weights.EMPTY : book.weights();
+		String weights;
+		if (w.size() == 0) {
+			weights = "Weights: fitted as you go";
+		} else {
+			long hours = Math.max(0, (System.currentTimeMillis() - w.time()) / 3_600_000L);
+			weights = "Weights: " + String.format(java.util.Locale.US, "%,d", w.size()) + " items, "
+					+ (hours < 1 ? "just updated" : hours < 48 ? hours + "h old" : hours / 24 + " days old");
+		}
+		g.text(font, weights, rightX + 7, cardTop + 146, FAINT, false);
 	}
 }

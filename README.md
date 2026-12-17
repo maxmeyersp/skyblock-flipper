@@ -99,27 +99,57 @@ Settings are saved in `.minecraft/config/sbflipper.json`.
      sales count more, and odd prices (gifts for a few coins, wild overpays) are left out.
   3. **Lowest similar BIN**: the cheapest of the most similar listings. "Most similar" means the same
      upgrades when such copies exist, otherwise the closest ones.
-  4. How much a difference matters is learned from the item's own sales. Example: an Etherwarp on an Aspect
-     of the Void adds about 20M, whatever its parts cost. If the closest copies still differ from yours, their
-     price is corrected for just that difference, at the rate upgrades really fetch on that item.
+  4. How much a difference matters is that upgrade's **weight on that item**: the share of the upgrade's
+     cost that buyers really paid for it there, learned from sold auctions (see "Upgrade weights" below).
+     A Recombobulator counts for nearly its full cost on a Hyperion and for almost nothing on a cheap
+     sword. If the closest copies still differ from yours, their price is corrected for just that
+     difference, upgrade by upgrade, at those weights.
 
   The value is the two averaged, each weighted by how close its copies are; sold prices count twice as much
-  as asking prices. It is never above the cheapest listing that is at least as good as yours, because that
-  one sells first. With nothing listed, the sold average is used; before the sales have loaded, the lowest
-  similar BIN is used.
+  as asking prices, and an asking price above what similar copies sell for counts for little unless
+  several sellers ask that much. It is never above the cheapest listing that is at least as good as yours,
+  because that one sells first. With nothing listed, the sold average is used; before the sales have
+  loaded, the lowest similar BIN is used.
 
-  Checked against about 1,300 real sales of nine items (each priced as if unsold, then compared with what it
-  really sold for), the typical error was about 1% to 13% depending on the item, against 3% to 34% for "plain price plus upgrades".
+  Hold Shift on an item to see every upgrade on it with its cost and what it is worth on that item.
 - **Pets**: compared by rarity, level, held item, skin and whether candy was used.
 
 It is an estimate. Things it does not know about: attributes, cosmetic variants and how fast an item sells.
+
+### Upgrade weights
+
+An upgrade's cost says little about what it adds to an item's price, and it is different on every item.
+So for every item the mod uses a weight for every upgrade on it:
+
+- Once a day a job in this repository (`.github/workflows/weights.yml`) reads the auctions that sold since
+  its last run and keeps a rolling 30 days of them (the free sales history reaches 7 days back, so the
+  window starts with a week and fills up from there). Busy items are thinned to 100 sales a day.
+- For each item it then works out which weights explain those sale prices best: first one weight per kind
+  of upgrade (enchantments, ultimate enchantments, gemstones, recombobulator, potato books, stars, master
+  stars, reforge, scrolls, runes, pet items, cosmetics), then one for each single upgrade that clearly
+  differs from its kind. Upgrades and traits without a price tag (Etherwarp, shiny, a candied pet) get an
+  amount in coins instead. Rarity is covered twice: every pet rarity is its own item with its own
+  weights, and on other items the Recombobulator, which is the rarity upgrade, has its own weight.
+- A weight only moves as far as the sales justify. An upgrade seen on a handful of sales stays close to
+  the weight of its kind, a kind that is rare on an item stays close to what it fetches on similarly
+  priced items across the whole auction house, and an upgrade that costs more than the item itself
+  starts near zero. Sales at odd prices count for little.
+- The result is one small file (`weights.json.gz` on the `data` release). The mod downloads it, keeps it
+  on disk and looks for a newer one once a day. The mod itself never reads the month of sales.
+- For an item the file doesn't cover, the mod runs the same fit on that item's last 400 sales.
+
+Checked against real sales (each item's older sales known, its newest quarter valued and compared with
+what they sold for, 3,700 sales of 17 items): the average miss went from 16.3% to 14.9%, and for copies
+whose mix of upgrades had never sold before from 17.4% to 16.5%. Identical copies sell for prices that
+differ by more than that on many items, so there is a floor no method gets under.
 
 ### Sold in 30 days and price change
 
 These lines appear only on auction house items (not Bazaar or NPC items).
 
 - Hypixel's API only shows the last minute of sales, so the sales history comes from
-  [Coflnet's SkyBlock data](https://sky.coflnet.com/data). Thank you to Coflnet for the free API.
+  [Coflnet's SkyBlock data](https://sky.coflnet.com/data) (SkyCofl). Thank you to Coflnet for the free API.
+  The daily weights job reads its sold auctions from there too.
   The mod asks for one thing at a time, on average less than once a second, and keeps each answer for 30 minutes.
   An item you hover costs three lookups: the month and week price history, and the item's last 400 sales
   with their upgrades (about 150 KB for a busy item).
@@ -175,7 +205,8 @@ often in the last 30 days.
 ### Data use
 
 While you are on Hypixel the mod downloads about 1 MB a minute, plus the whole auction house (about 55 MB)
-every 15 minutes (`fullScanMinutes` in the config file).
+every 15 minutes (`fullScanMinutes` in the config file). The upgrade weights file is under 1 MB and is
+fetched once a day.
 
 ### Limits to know about
 
@@ -204,5 +235,6 @@ The mod is written to `build/libs/skyblock-flipper-<version>.jar` (use the one w
 - `src/client/java/com/sbflipper/client`: everything that touches the game: commands, item descriptions,
   the calculator box and flip alerts.
 - `src/gametest`: the automated in-game test.
+- `src/tools`: the daily weights job (not part of the mod). `./gradlew weights -PjobArgs="<folder>"` runs it by hand.
 
 Minecraft 26.x is not obfuscated, so the code uses Mojang's own class names with the `net.fabricmc.fabric-loom` Gradle plugin.

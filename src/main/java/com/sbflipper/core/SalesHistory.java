@@ -237,7 +237,7 @@ public final class SalesHistory {
 	}
 
 	/** Our price key without the pet rarity: PET_TIGER_LEGENDARY -> PET_TIGER. */
-	private static String tag(String priceKey) {
+	public static String tag(String priceKey) {
 		if (priceKey.startsWith("PET_") && !priceKey.startsWith("PET_SKIN_") && !priceKey.startsWith("PET_ITEM_")) {
 			int cut = priceKey.lastIndexOf('_');
 			if (List.of(ItemKeys.PET_TIERS).contains(priceKey.substring(cut + 1))) return priceKey.substring(0, cut);
@@ -253,7 +253,7 @@ public final class SalesHistory {
 	 * Reads Coflnet's list of sold auctions. Each one is turned back into the same item description the
 	 * rest of the mod uses, so a sold copy can be compared with yours upgrade by upgrade.
 	 */
-	static Map<String, List<PriceBook.Sale>> parseSales(String json) {
+	public static Map<String, List<PriceBook.Sale>> parseSales(String json) {
 		JsonElement root = JsonParser.parseString(json);
 		Map<String, List<PriceBook.Sale>> out = new java.util.HashMap<>();
 		if (!root.isJsonArray()) return out;

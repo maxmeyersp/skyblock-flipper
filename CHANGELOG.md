@@ -2,6 +2,17 @@
 
 Each `## <version>` section becomes the release notes shown in-game when that version comes out.
 
+## 0.7.0
+- Upgrade weights: what an upgrade adds now depends on the item it is on. For every item, the weight
+  of every upgrade (the share of its cost that buyers really pay for it there) is learned from sold
+  auctions. A Recombobulator or an expensive enchantment on a cheap item, or one that doesn't suit it,
+  now counts for little. Ultimate enchantments, master stars and the rarity upgrade have weights of
+  their own.
+- The weights are rebuilt once a day from a rolling window of sold auctions (a week to start with,
+  growing to 30 days). The mod only downloads the small finished file once a day and keeps it on disk.
+- Hold Shift on an item: each upgrade is listed with its cost and what it is worth on that item.
+- A single listing asking more than similar copies sell for no longer pulls the value up.
+
 ## 0.6.1
 - Swing speed and item physics now work properly on servers: the arm swing is animated smoothly at any
   speed, and dropped items are recognised as lying on the ground even when the server never says so.

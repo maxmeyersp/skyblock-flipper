@@ -1,0 +1,49 @@
+# Once a day: reads the auctions sold since the last run, keeps a rolling 30 days of them, and rebuilds
+# the upgrade weights file that the mod downloads (see src/tools/java/com/sbflipper/tools/WeightsJob.java).
+# The files live on the "data" release, which is marked as a pre-release so that it never counts as the
+# latest version of the mod.
+name: weights
+on:
+  schedule:
+    - cron: '17 7 * * *'   # 07:17 UTC, about 2 AM in New York
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: 'How long to spend reading sold auctions'
+        default: '200'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: weights
+  cancel-in-progress: false
+
+jobs:
+  weights:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          java-version: '25'
+          distribution: 'microsoft'
+      - name: fetch the stored sales
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p data
+          gh release download data --pattern 'sales.tsv.gz' --pattern 'state.tsv' --dir data || echo "No stored sales yet: starting fresh."
+      - name: read new sales and fit the weights
+        run: chmod +x ./gradlew && ./gradlew weights -PjobArgs="data --minutes=${{ github.event.inputs.minutes || '200' }}"
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view data >/dev/null 2>&1; then
+            gh release create data --prerelease --latest=false --target "$GITHUB_SHA" --title "Upgrade weights data" \
+              --notes "Rebuilt daily by the weights workflow. weights.json.gz is what the mod downloads; sales.tsv.gz is the rolling 30 days of sold auctions it is fitted from (sales data provided by SkyCofl, https://sky.coflnet.com/data)."
+          fi
+          gh release upload data data/weights.json.gz data/weights-report.txt data/sales.tsv.gz data/state.tsv --clobber
+          head -c 3000 data/weights-report.txt

@@ -11,8 +11,18 @@ import java.util.concurrent.ConcurrentHashMap;
  * Immutable: a new one is built whenever fresh data arrives.
  */
 public final class PriceBook {
-	/** One line of the breakdown, e.g. "Recombobulator: 5.2M". */
-	public record Line(String label, double coins) {}
+	/**
+	 * One upgrade on the item.
+	 *
+	 * @param coins   what the upgrade costs to buy
+	 * @param feature the upgrade's id in the weights
+	 * @param worth   what it adds to the price of this particular item (from the item's own sales)
+	 */
+	public record Line(String label, double coins, String feature, double worth) {
+		public Line(String label, double coins) {
+			this(label, coins, "", coins);
+		}
+	}
 
 	/**
 	 * One auction that really sold (from the sales history service).
@@ -35,11 +45,13 @@ public final class PriceBook {
 	 * @param soldMatch   how similar those sold copies are, 0..1
 	 * @param soldTotal   how many recent sales of this item were looked at, or -1 if sales are not loaded (yet)
 	 * @param cap         cheapest listing with the same or better upgrades (the value never goes above it)
-	 * @param upgradeRate what share of their cost upgrades really fetch on this item (worked out from its
-	 *                    sales), used only for the upgrades that differ from the copies found; NaN if unknown
+	 * @param upgradeRate what share of their cost this copy's upgrades fetch on this item, all taken
+	 *                    together; NaN if it has no priced upgrades
+	 * @param weightSales how many sales the item's upgrade weights were learned from (0 = none: the
+	 *                    weights are those of similarly priced items)
 	 */
 	public record Estimate(double lbin, double lbinListed, double lbinMatch, int lbinCount, double sold, int soldCount,
-			double soldMatch, int soldTotal, double cap, double upgradeRate) {}
+			double soldMatch, int soldTotal, double cap, double upgradeRate, int weightSales) {}
 
 	/**
 	 * @param total     estimated value of the whole stack
@@ -56,11 +68,24 @@ public final class PriceBook {
 	private final Bazaar bazaar;
 	private final Auctions auctions;
 	private final StaticData data;
+	private final Weights weights;
 
 	public PriceBook(Bazaar bazaar, Auctions auctions, StaticData data) {
+		this(bazaar, auctions, data, Weights.EMPTY);
+	}
+
+	/**
+	 * @param weights what each upgrade is worth on each item, from the daily weights file
+	 */
+	public PriceBook(Bazaar bazaar, Auctions auctions, StaticData data, Weights weights) {
 		this.bazaar = bazaar;
 		this.auctions = auctions;
 		this.data = data;
+		this.weights = weights == null ? Weights.EMPTY : weights;
+	}
+
+	public Weights weights() {
+		return weights;
 	}
 
 	public Bazaar bazaar() {
@@ -96,21 +121,16 @@ public final class PriceBook {
 	private record Comparable(double price, double distance, double adjusted, long end) {}
 
 	/**
-	 * What the market pays on one particular item, learned from its recent sales.
+	 * What the market pays for upgrades on one particular item.
 	 *
-	 * @param basis   what it was learned from (to know when to learn again)
-	 * @param rate    share of their cost that upgrades fetch (0.6: 10M of upgrades adds about 6M); NaN if unknown
-	 * @param premium upgrades and traits the market prices very differently from their cost on this item,
-	 *                with the coins they add (or take off) on top
+	 * @param basis what it was learned from (to know when to learn again)
+	 * @param model the item's weights: for each upgrade the share of its cost it adds here, and for
+	 *              upgrades and traits without a price the coins they add
 	 */
-	private record Market(Object basis, double rate, Map<String, Double> premium) {
-		double k() {
-			return Double.isNaN(rate) ? 1 : rate;
-		}
-
+	private record Market(Object basis, Weights.Model model) {
 		/** What one upgrade adds to the price of this item. */
 		double worth(String feature, double cost) {
-			return k() * cost + premium.getOrDefault(feature, 0.0);
+			return model.worth(feature, cost);
 		}
 
 		double total(Map<String, Double> features) {
@@ -122,14 +142,15 @@ public final class PriceBook {
 		/**
 		 * How different two copies are: for every upgrade or trait that one has and the other lacks (or has
 		 * less of), what it is worth on this item. A difference always counts for a little, even if it is
-		 * cheap, so "the same" really means the same; a trait whose worth is unknown counts for a lot.
+		 * worth nothing here, so "the same" really means the same; a trait whose worth is unknown counts
+		 * for a lot.
 		 */
 		double distance(Map<String, Double> a, Map<String, Double> b, double ref) {
 			double d = 0;
 			for (Map.Entry<String, Double> e : a.entrySet()) {
 				Double other = b.get(e.getKey());
 				if (other == null) d += Math.max(Math.abs(worth(e.getKey(), e.getValue())), floor(e.getKey(), ref));
-				else d += Math.abs(k() * (e.getValue() - other));
+				else d += Math.abs(model.weight(e.getKey()) * (e.getValue() - other));
 			}
 			for (Map.Entry<String, Double> e : b.entrySet()) {
 				if (!a.containsKey(e.getKey())) d += Math.max(Math.abs(worth(e.getKey(), e.getValue())), floor(e.getKey(), ref));
@@ -138,7 +159,7 @@ public final class PriceBook {
 		}
 
 		private double floor(String feature, double ref) {
-			return feature.startsWith("trait:") && !premium.containsKey(feature) ? 0.25 * ref : 0.002 * ref;
+			return feature.startsWith("trait:") && !model.knows(feature) ? 0.25 * ref : 0.002 * ref;
 		}
 	}
 
@@ -149,9 +170,9 @@ public final class PriceBook {
 	 *   <li>Every current BIN listing and every recent sale of the same item is compared with it, upgrade
 	 *       by upgrade: recombobulator, each enchantment and its level, stars, potato books, gems, scrolls,
 	 *       reforge, dye, skin, pet level, pet item, and traits such as shiny or a candied pet. How much a
-	 *       difference matters is learned from the item's own sales (an Etherwarp on an Aspect of the Void
-	 *       adds about 20M whatever its parts cost), so an expensive scroll counts for much more than a
-	 *       cheap enchantment.</li>
+	 *       difference matters is that upgrade's weight on this item, learned from the item's own sales
+	 *       (see {@link Weights}): a Recombobulator counts for nearly its full cost on a Hyperion and for
+	 *       almost nothing on a cheap sword.</li>
 	 *   <li><b>Sold:</b> the average sold price of the most similar copies, newer sales counting more and
 	 *       odd prices left out.</li>
 	 *   <li><b>Lowest BIN:</b> the cheapest of the most similar listings.</li>
@@ -208,8 +229,10 @@ public final class PriceBook {
 			}
 		}
 
-		Market market = market(info.key(), sales, sold, listings);
+		Market market = market(info.key(), sales, sold, listings, !Double.isNaN(base) ? base : sold.isEmpty() ? 0 : medianPrice(sold), now);
 		double mineTotal = market.total(mine);
+		double mineCost = 0;
+		for (double cost : mine.values()) mineCost += cost;
 		// "Typical price of a copy like this", the yardstick for how big a difference is.
 		double ref = Math.max(1, (!Double.isNaN(base) ? base : sold.isEmpty() ? 0 : medianPrice(sold)) + Math.max(0, mineTotal));
 
@@ -280,6 +303,10 @@ public final class PriceBook {
 		boolean haveSold = !Double.isNaN(soldPrice), haveBin = !Double.isNaN(lbin);
 		if (haveSold && haveBin) {
 			double ws = Math.max(0.05, SOLD_WEIGHT * soldMatch * Math.min(1, soldCount / 4.0)), wb = Math.max(0.05, lbinMatch);
+			// An asking price above what copies like it sell for is one seller's hope, and counts for
+			// little unless several sellers ask that much. Below the sold price it counts in full:
+			// the next buyer takes the cheaper one.
+			if (lbin > soldPrice) wb *= Math.max(0.15, Math.min(1, lbinCount / 6.0));
 			unit = (ws * soldPrice + wb * lbin) / (ws + wb);
 		} else if (haveBin) {
 			unit = lbin;
@@ -293,11 +320,26 @@ public final class PriceBook {
 		if (!Double.isNaN(cap)) unit = Math.min(unit, cap);
 		double total = unit * count;
 		if (npc > total) return new Valuation(npc, "NPC", npc, Double.NaN, 0, List.of(), null);
-		lines.sort((a, b) -> Double.compare(b.coins(), a.coins()));
-		if (count > 1) lines.replaceAll(line -> new Line(line.label(), line.coins() * count));
+		// Upgrades and traits without a price tag that still move the price here.
+		for (Map.Entry<String, Double> e : mine.entrySet()) {
+			if (e.getValue() > 0) continue;
+			double worth = market.worth(e.getKey(), 0);
+			if (worth != 0) lines.add(new Line(label(e.getKey()), 0, e.getKey(), worth));
+		}
+		lines.replaceAll(line -> line.coins() > 0
+				? new Line(line.label(), line.coins() * count, line.feature(), market.model().weight(line.feature()) * line.coins() * count)
+				: new Line(line.label(), 0, line.feature(), line.worth() * count));
+		lines.sort((a, b) -> Double.compare(Math.max(b.coins(), Math.abs(b.worth())), Math.max(a.coins(), Math.abs(a.worth()))));
 		Estimate est = new Estimate(lbin * count, lbinListed * count, lbinMatch, lbinCount, soldPrice * count, soldCount, soldMatch,
-				sales == null ? -1 : sold.size(), cap * count, market.rate());
+				sales == null ? -1 : sold.size(), cap * count, mineCost > 0 ? Math.max(0, mineTotal) / mineCost : Double.NaN,
+				market.model().item().n());
 		return new Valuation(total, "AH", Double.isNaN(base) ? 0 : base * count, Double.NaN, listings.size(), lines, est);
+	}
+
+	/** "trait:shiny" -> "Shiny", "ETHERWARP_CONDUIT" -> "Etherwarp Conduit" */
+	private static String label(String feature) {
+		String name = feature.startsWith("trait:") ? feature.substring(6) : feature;
+		return ItemInfo.pretty(name.replace(' ', '_'));
 	}
 
 	/** A comparable's price corrected for the upgrades that differ, never below 30% of what it really cost. */
@@ -324,13 +366,6 @@ public final class PriceBook {
 		return prices[prices.length / 2];
 	}
 
-	private static double median(double[] values, int n) {
-		if (n == 0) return 0;
-		double[] copy = java.util.Arrays.copyOf(values, n);
-		java.util.Arrays.sort(copy);
-		return copy[n / 2];
-	}
-
 	private static double weightedMedian(List<Comparable> items, double[] weights) {
 		Integer[] order = new Integer[items.size()];
 		double totalWeight = 0;
@@ -350,101 +385,34 @@ public final class PriceBook {
 	private final Map<String, Market> marketCache = new ConcurrentHashMap<>();
 
 	/**
-	 * Learns what the market pays on this item from its recent sales (or, without enough sales, the
-	 * upgrade rate alone from its listings).
+	 * The upgrade weights for this item. Best: the daily weights file (up to a month of sales). If the
+	 * file doesn't cover the item, the same fit is run here on the item's recent sales, or failing that
+	 * on its listings. With neither, upgrades get the weights they have on similarly priced items.
 	 */
-	private Market market(String key, List<Sale> salesBasis, List<Sale> sold, List<Auctions.Listing> listings) {
-		boolean fromSales = salesBasis != null && sold.size() >= 8;
-		Object basis = fromSales ? salesBasis : this;
+	private Market market(String key, List<Sale> salesBasis, List<Sale> sold, List<Auctions.Listing> listings, double price, long now) {
+		Weights.Item fromFile = weights.item(key);
+		boolean useFile = fromFile != null && fromFile.n() >= sold.size() / 2;
+		boolean fromSales = !useFile && salesBasis != null && sold.size() >= 8;
+		Object basis = useFile ? weights : fromSales ? salesBasis : this;
 		Market cached = marketCache.get(key);
 		if (cached != null && cached.basis() == basis) return cached;
-		Market market;
-		if (fromSales) {
-			market = learn(basis, sold.stream().map(this::featuresOf).toList(), sold.stream().mapToDouble(Sale::price).toArray());
-		} else {
-			List<double[]> points = new ArrayList<>();
-			for (Auctions.Listing l : listings) points.add(new double[]{rawTotal(featuresOf(l)), l.unitPrice()});
-			market = new Market(basis, slope(points), Map.of());
+		Weights.Item item = fromFile;
+		if (!useFile) {
+			int n = fromSales ? sold.size() : listings.size();
+			List<Map<String, Double>> features = new ArrayList<>(n);
+			double[] prices = new double[n];
+			long[] ends = new long[n];
+			for (int i = 0; i < n; i++) {
+				features.add(fromSales ? featuresOf(sold.get(i)) : featuresOf(listings.get(i)));
+				prices[i] = fromSales ? sold.get(i).price() : listings.get(i).unitPrice();
+				ends[i] = fromSales ? sold.get(i).end() : now;
+			}
+			Weights.Fit fit = Weights.fit(features, prices, ends, now, kind -> weights.prior(kind, price));
+			if (fit != null) item = fit.item();
 		}
+		Market market = new Market(basis, weights.model(item, item != null && item.price() > 0 ? item.price() : price));
 		marketCache.put(key, market);
 		return market;
-	}
-
-	private static double rawTotal(Map<String, Double> features) {
-		double sum = 0;
-		for (double v : features.values()) sum += v;
-		return sum;
-	}
-
-	/**
-	 * From sold copies (their upgrades and prices): first the overall rate upgrades sell at, then, one at
-	 * a time, the upgrades or traits whose presence still shifts the price a lot beyond that. Each needs
-	 * at least four sales with it and four without, and to move the price by 4% or more.
-	 */
-	static Market learn(Object basis, List<Map<String, Double>> features, double[] prices) {
-		int n = prices.length;
-		List<double[]> points = new ArrayList<>();
-		for (int i = 0; i < n; i++) points.add(new double[]{rawTotal(features.get(i)), prices[i]});
-		double rate = slope(points);
-		double k = Double.isNaN(rate) ? 1 : rate;
-		double[] rest = new double[n];
-		for (int i = 0; i < n; i++) rest[i] = prices[i] - k * points.get(i)[0];
-		double middle = median(prices, n);
-		Map<String, Double> premium = new HashMap<>();
-		if (n >= 12) {
-			Map<String, Integer> seen = new HashMap<>();
-			for (Map<String, Double> f : features) for (String id : f.keySet()) seen.merge(id, 1, Integer::sum);
-			List<String> candidates = new ArrayList<>();
-			for (Map.Entry<String, Integer> e : seen.entrySet()) if (e.getValue() >= 4 && n - e.getValue() >= 4) candidates.add(e.getKey());
-			double[] with = new double[n], without = new double[n];
-			for (int round = 0; round < 6 && !candidates.isEmpty(); round++) {
-				String best = null;
-				double bestEffect = 0;
-				for (String id : candidates) {
-					int a = 0, b = 0;
-					for (int i = 0; i < n; i++) {
-						if (features.get(i).containsKey(id)) with[a++] = rest[i];
-						else without[b++] = rest[i];
-					}
-					double effect = median(with, a) - median(without, b);
-					if (Math.abs(effect) > Math.abs(bestEffect)) {
-						bestEffect = effect;
-						best = id;
-					}
-				}
-				if (best == null || Math.abs(bestEffect) < 0.04 * middle) break;
-				premium.put(best, bestEffect);
-				for (int i = 0; i < n; i++) if (features.get(i).containsKey(best)) rest[i] -= bestEffect;
-				candidates.remove(best);
-			}
-		}
-		return new Market(basis, rate, Map.copyOf(premium));
-	}
-
-	/** Least-squares slope of price against upgrade worth, kept between 0 and 1.3. */
-	static double slope(List<double[]> points) {
-		int n = points.size();
-		if (n < 8) return Double.NaN;
-		double[] prices = points.stream().mapToDouble(pt -> pt[1]).sorted().toArray();
-		double median = prices[n / 2];
-		double sx = 0, sy = 0;
-		int used = 0;
-		for (double[] pt : points) {
-			if (pt[1] < median * 0.2 || pt[1] > median * 5) continue;
-			sx += pt[0];
-			sy += pt[1];
-			used++;
-		}
-		if (used < 8) return Double.NaN;
-		double mx = sx / used, my = sy / used, sxx = 0, sxy = 0;
-		for (double[] pt : points) {
-			if (pt[1] < median * 0.2 || pt[1] > median * 5) continue;
-			sxx += (pt[0] - mx) * (pt[0] - mx);
-			sxy += (pt[0] - mx) * (pt[1] - my);
-		}
-		// All copies have about the same upgrades: nothing to learn.
-		if (Math.sqrt(sxx / used) < 0.03 * median) return Double.NaN;
-		return Math.max(0, Math.min(1.3, sxy / sxx));
 	}
 
 	private final Map<String, Map<String, Double>> featureCache = new ConcurrentHashMap<>();
@@ -452,6 +420,14 @@ public final class PriceBook {
 
 	private Map<String, Double> featuresOf(Auctions.Listing l) {
 		return featureCache.computeIfAbsent(l.uuid(), id -> features(l.info(), null));
+	}
+
+	/**
+	 * Everything on this copy that can change its price, as "upgrade id -> what it costs in coins"
+	 * (0 for upgrades and traits without a price tag). This is what the weights are fitted on.
+	 */
+	public Map<String, Double> upgrades(ItemInfo info) {
+		return features(info, null);
 	}
 
 	private Map<String, Double> featuresOf(Sale s) {
@@ -474,22 +450,27 @@ public final class PriceBook {
 				out.putIfAbsent(part.priceId(), 0.0);
 				continue;
 			}
-			double worth = unit * part.qty() * part.factor();
+			double worth = unit * part.qty(); // the full cost: what share of it counts is the weights' business
 			out.merge(part.priceId(), worth, Double::sum);
-			if (lines != null) lines.add(new Line(part.qty() > 1 ? part.label() + " x" + (int) part.qty() : part.label(), worth));
+			if (lines != null) lines.add(new Line(part.qty() > 1 ? part.label() + " x" + (int) part.qty() : part.label(), worth, part.priceId(), worth));
 		}
 		if (!info.reforge().isEmpty()) {
 			String stone = data.reforgeStone(info.reforge());
 			double unit = stone == null ? Double.NaN : partPrice(stone);
 			if (!Double.isNaN(unit) && unit > 0) {
 				out.merge("reforge:" + info.reforge(), unit, Double::sum);
-				if (lines != null) lines.add(new Line("Reforge: " + ItemInfo.pretty(info.reforge()), unit));
+				if (lines != null) lines.add(new Line("Reforge: " + ItemInfo.pretty(info.reforge()), unit, "reforge:" + info.reforge(), unit));
 			}
 		}
-		double stars = starValue(info);
 		if (info.stars() > 0) {
-			out.put("stars", stars);
-			if (stars > 0 && lines != null) lines.add(new Line(info.stars() + " stars", stars));
+			// Normal stars (essence) and master stars are separate upgrades: buyers value them very differently.
+			double[] stars = starValue(info);
+			out.put("stars", stars[0]);
+			if (stars[0] > 0 && lines != null) lines.add(new Line((info.stars() - (int) stars[2]) + " stars", stars[0], "stars", stars[0]));
+			if (stars[2] > 0) {
+				out.put("master stars", stars[1]);
+				if (stars[1] > 0 && lines != null) lines.add(new Line((int) stars[2] + " master stars", stars[1], "master stars", stars[1]));
+			}
 		}
 		if (info.isPet()) out.put("pet level", petLevelWorth(info.key(), info.petLevel()));
 		for (String trait : info.traits()) out.put("trait:" + trait, 0.0);
@@ -525,24 +506,26 @@ public final class PriceBook {
 		return auctions.listingCount(id) >= 3 ? auctions.lowestBin(id) : Double.NaN;
 	}
 
-	private double starValue(ItemInfo info) {
-		if (info.stars() <= 0) return 0;
+	/** Cost of the item's stars: {normal stars, master stars, how many master stars}. */
+	private double[] starValue(ItemInfo info) {
 		List<List<StaticData.Cost>> tiers = data.starCosts(info.key());
-		double total = 0;
+		double essence = 0, master = 0;
+		int masters = 0;
 		for (int i = 0; i < Math.min(info.stars(), tiers.size()); i++) {
 			for (StaticData.Cost c : tiers.get(i)) {
 				double unit = partPrice(c.priceId());
-				if (!Double.isNaN(unit)) total += unit * c.amount() * 0.75; // essence is cheap to farm
+				if (!Double.isNaN(unit)) essence += unit * c.amount();
 			}
 		}
 		// Stars beyond the normal five on dungeon gear are master stars.
 		if (tiers.size() == 5) {
 			for (int i = 0; i < info.stars() - 5; i++) {
+				masters++;
 				String star = ItemInfo.masterStar(i);
 				double unit = star == null ? Double.NaN : partPrice(star);
-				if (!Double.isNaN(unit)) total += unit;
+				if (!Double.isNaN(unit)) master += unit;
 			}
 		}
-		return total;
+		return new double[]{essence, master, masters};
 	}
 }

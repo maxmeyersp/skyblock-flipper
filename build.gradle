@@ -34,6 +34,24 @@ fabricApi {
 	}
 }
 
+// The daily weights job (see src/tools and .github/workflows/weights.yml). It is not packed into the mod.
+sourceSets {
+	tools {
+		compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+		runtimeClasspath += sourceSets.main.output + sourceSets.main.runtimeClasspath
+	}
+}
+
+// Run with: ./gradlew weights -PjobArgs="<folder> --minutes=150"
+tasks.register('weights', JavaExec) {
+	group = 'application'
+	description = 'Reads new sold auctions and rebuilds the upgrade weights file.'
+	classpath = sourceSets.tools.runtimeClasspath
+	mainClass = 'com.sbflipper.tools.WeightsJob'
+	args = (project.findProperty('jobArgs') ?: '').toString().split(' ').findAll { it }
+	maxHeapSize = '6g'
+}
+
 dependencies {
 	// To change the versions see the gradle.properties file
 	minecraft "com.mojang:minecraft:${project.minecraft_version}"

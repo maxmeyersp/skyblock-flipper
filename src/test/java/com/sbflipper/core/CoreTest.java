@@ -162,14 +162,15 @@ class CoreTest {
 
 		PriceBook b = book(List.of(listing("a", plain("HYPERION"), 800_000_000), listing("b", plain("HYPERION"), 820_000_000)));
 		PriceBook.Valuation v = b.value(info);
+		// With nothing learned yet, each upgrade counts at the built-in starting weight of its kind.
 		double expected = 800_000_000
-				+ 6_000_000 * 0.8            // recomb
-				+ 10 * 80_000 + 5 * 1_000_000 * 0.6 // potato books
-				+ 20_000_000 * 0.85          // sharpness 7 (telekinesis has no price)
-				+ 2 * 15_000_000             // two perfect sapphires
-				+ 3_000_000                  // fabled reforge stone
-				+ 5 * 100 * 2_000 * 0.75     // five essence stars
-				+ 10_000_000;                // first master star
+				+ 6_000_000 * 0.8                      // recomb
+				+ (10 * 80_000 + 5 * 1_000_000) * 0.8  // potato books
+				+ 20_000_000 * 0.85                    // sharpness 7 (telekinesis has no price)
+				+ 2 * 15_000_000 * 0.9                 // two perfect sapphires
+				+ 3_000_000 * 0.7                      // fabled reforge stone
+				+ 5 * 100 * 2_000 * 0.75               // five essence stars
+				+ 10_000_000 * 0.9;                    // first master star
 		assertEquals("AH", v.source());
 		assertEquals(expected, v.total(), 0.001);
 		assertEquals(2, v.comparables());
@@ -262,15 +263,22 @@ class CoreTest {
 		assertEquals(800_000_000, withTwin.value(plain).total(), 0.001);
 		assertEquals(2, withTwin.value(plain).estimate().lbinCount());
 
-		// Sold copies with the same upgrades: "sold" counts twice as much as "lowest BIN".
+		// Sold copies with the same upgrades: "sold" counts twice as much as "lowest BIN", and a single
+		// listing asking more than copies sell for counts for only a sixth of that.
 		v = withTwin.value(upgraded, null, sales(upgraded, 700_000_000, 5, 1), Double.NaN);
 		assertEquals(700_000_000, v.estimate().sold(), 0.001);
 		assertEquals(5, v.estimate().soldCount());
 		assertEquals(1.0, v.estimate().soldMatch(), 1e-9);
-		assertEquals((2 * 700_000_000.0 + 905_000_000) / 3, v.total(), 1);
+		assertEquals((2 * 700_000_000.0 + 905_000_000 / 6.0) / (2 + 1 / 6.0), v.total(), 1);
 		// Only two sales count for half as much.
 		v = withTwin.value(upgraded, null, sales(upgraded, 700_000_000, 2, 1), Double.NaN);
-		assertEquals((700_000_000 + 905_000_000) / 2.0, v.total(), 1);
+		assertEquals((700_000_000 + 905_000_000 / 6.0) / (1 + 1 / 6.0), v.total(), 1);
+		// A listing below the sold price counts in full: the next buyer takes it.
+		v = withTwin.value(upgraded, null, sales(upgraded, 950_000_000, 5, 1), Double.NaN);
+		assertEquals(905_000_000, v.total(), 1);
+		PriceBook cheapTwin = book(List.of(listing("a", plain, 800_000_000), listing("twin", upgraded, 905_000_000), listing("twin2", upgraded, 930_000_000)));
+		v = cheapTwin.value(upgraded, null, sales(upgraded, 990_000_000, 5, 1), Double.NaN);
+		assertEquals(905_000_000, v.total(), 1);
 		// Sold above the cheapest equal listing: that listing is the ceiling.
 		v = withTwin.value(upgraded, null, sales(upgraded, 990_000_000, 5, 1), Double.NaN);
 		assertEquals(905_000_000, v.total(), 0.001);
@@ -315,50 +323,102 @@ class CoreTest {
 	}
 
 	@Test
-	void upgradeRateIsLearnedFromSales() {
-		// Prices rise by 0.6 coins for every coin of upgrades.
-		List<double[]> points = new java.util.ArrayList<>();
-		for (int i = 0; i < 12; i++) points.add(new double[]{i * 10e6, 500e6 + 0.6 * i * 10e6});
-		assertEquals(0.6, PriceBook.slope(points), 1e-9);
-		assertTrue(Double.isNaN(PriceBook.slope(points.subList(0, 5))), "too few copies");
-		List<double[]> same = new java.util.ArrayList<>();
-		for (int i = 0; i < 12; i++) same.add(new double[]{5e6, 500e6 + i * 1e6});
-		assertTrue(Double.isNaN(PriceBook.slope(same)), "all copies have the same upgrades");
-
-		// With that rate, a difference of 21.8M in upgrades moves the price by 0.5 * 21.8M.
+	void upgradeWeightsAreLearnedFromSales() {
+		// On this item upgrades sell for half of what they cost.
 		Map<String, Object> extra = new java.util.HashMap<>();
 		extra.put("id", "HYPERION");
 		extra.put("rarity_upgrades", 1);
 		extra.put("enchantments", Map.of("sharpness", 7));
 		ItemInfo upgraded = ItemInfo.parse(extra, 1, "Hyperion");
 		double upgrades = 6_000_000 * 0.8 + 20_000_000 * 0.85;
-		List<PriceBook.Sale> history = new java.util.ArrayList<>(sales(plain("HYPERION"), 200_000_000, 6, 3));
-		history.addAll(sales(upgraded, 200_000_000 + upgrades / 2, 6, 3));
+		List<PriceBook.Sale> history = new java.util.ArrayList<>(sales(plain("HYPERION"), 200_000_000, 300, 3));
+		history.addAll(sales(upgraded, 200_000_000 + upgrades / 2, 300, 3));
 		PriceBook b = book(List.of(listing("a", plain("HYPERION"), 200_000_000), listing("b", plain("HYPERION"), 220_000_000)));
 		PriceBook.Valuation v = b.value(upgraded, null, history, Double.NaN);
-		assertEquals(0.5, v.estimate().upgradeRate(), 1e-6);
-		assertEquals(200_000_000 + upgrades / 2, v.estimate().lbin(), 1);
-		assertEquals(200_000_000 + upgrades / 2, v.total(), 1);
+		// (the Recombobulator costs 6M and the book 20M, 26M together)
+		assertEquals(upgrades / 2 / 26_000_000, v.estimate().upgradeRate(), 0.02);
+		assertEquals(600, v.estimate().weightSales());
+		assertEquals(200_000_000 + upgrades / 2, v.estimate().lbin(), upgrades * 0.02);
+		// The breakdown shows each upgrade's cost and what it is worth here.
+		PriceBook.Line recomb = v.lines().stream().filter(l -> l.feature().equals("RECOMBOBULATOR_3000")).findFirst().orElseThrow();
+		assertEquals(6_000_000, recomb.coins(), 0.001);
+		assertEquals(upgrades / 2, v.lines().stream().mapToDouble(PriceBook.Line::worth).sum(), upgrades * 0.02);
+		// Without any sales the upgrades count at the built-in starting weights (0.8 and 0.85).
+		assertEquals(upgrades / 26_000_000, b.value(upgraded).estimate().upgradeRate(), 1e-9);
+		assertEquals(0, b.value(upgraded).estimate().weightSales());
+	}
+
+	@Test
+	void anExpensiveUpgradeCanBeWorthNothingOnACheapItem() {
+		// A 100k sword: the copies with a Recombobulator (a 6M upgrade) sold for 30k more, the ones
+		// with Sharpness 7 (a 20M upgrade) for 800k more.
+		ItemInfo plain = plain("UNDEAD_SWORD");
+		ItemInfo recomb = ItemInfo.parse(Map.of("id", "UNDEAD_SWORD", "rarity_upgrades", 1), 1, "Undead Sword");
+		ItemInfo sharp = ItemInfo.parse(Map.of("id", "UNDEAD_SWORD", "enchantments", Map.of("sharpness", 7)), 1, "Undead Sword");
+		List<PriceBook.Sale> history = new java.util.ArrayList<>(sales(plain, 100_000, 200, 2));
+		history.addAll(sales(recomb, 130_000, 200, 2));
+		history.addAll(sales(sharp, 900_000, 200, 2));
+		PriceBook b = book(List.of(listing("a", plain, 100_000), listing("b", plain, 110_000)));
+
+		List<Map<String, Double>> features = new java.util.ArrayList<>();
+		double[] prices = new double[history.size()];
+		long[] ends = new long[history.size()];
+		for (int i = 0; i < prices.length; i++) {
+			features.add(b.upgrades(history.get(i).info()));
+			prices[i] = history.get(i).price();
+			ends[i] = history.get(i).end();
+		}
+		Weights.Fit fit = Weights.fit(features, prices, ends, System.currentTimeMillis(), kind -> 1.0);
+		assertEquals(30_000 / 6_000_000.0, fit.item().classes().get("recomb"), 0.02);
+		assertEquals(800_000 / 20_000_000.0, fit.item().classes().get("enchant"), 0.01);
+		assertEquals(200, fit.support().get("recomb"));
+
+		// From the weights file: the recombobulated copy is worth about the plain one, not plain + 4.8M
+		// (the built-in 0.8 of a 6M Recombobulator).
+		Weights file = Weights.parse(new Weights(1, 600, Map.of("recomb", new double[]{0.4, 0.7, 0.9, 1.0}), Map.of("UNDEAD_SWORD", fit.item())).toJson());
+		assertEquals(600, file.sales());
+		assertEquals(fit.item().classes(), file.item("UNDEAD_SWORD").classes());
+		PriceBook withFile = new PriceBook(b.bazaar(), b.auctions(), b.data(), file);
+		PriceBook.Valuation v = withFile.value(recomb);
+		assertEquals(130_000, v.total(), 110_000);
+		assertEquals(600, v.estimate().weightSales());
+		// With nothing known at all, an upgrade is still never assumed to add more than the item's own price.
+		assertEquals(200_000, b.value(recomb).total(), 1);
+		// An item the file doesn't cover gets what that kind of upgrade fetches on items of its price.
+		ItemInfo other = ItemInfo.parse(Map.of("id", "ROGUE_SWORD", "rarity_upgrades", 1), 1, "Rogue Sword");
+		PriceBook cheap = new PriceBook(b.bazaar(), new Auctions(List.of(listing("r", plain("ROGUE_SWORD"), 50_000))), b.data(), file);
+		PriceBook dear = new PriceBook(b.bazaar(), new Auctions(List.of(listing("r", plain("ROGUE_SWORD"), 8_000_000))), b.data(), file);
+		assertEquals(8_000_000 + 0.7 * 6_000_000, dear.value(other).total(), 1);
+		assertEquals(50_000 + 50_000, cheap.value(other).total(), 1);
+		assertEquals(0.4, file.prior("recomb", 50_000), 1e-9);
+		assertEquals(1.0, file.prior("recomb", 5e9), 1e-9);
+		assertEquals(0.9, file.prior("gem", 50_000), 1e-9);
+		assertEquals("ultimate enchant", Weights.kindOf("ENCHANTMENT_ULTIMATE_WISE_5"));
+		assertEquals("enchant", Weights.kindOf("ENCHANTMENT_SHARPNESS_7"));
+		assertEquals("gem", Weights.kindOf("PERFECT_SAPPHIRE_GEM"));
+		assertEquals("trait", Weights.kindOf("trait:shiny"));
 	}
 
 	@Test
 	void marketLearnsWhatAnUpgradeIsWorthOnAnItem() {
-		// Aspect of the Void: the Etherwarp parts cost next to nothing here, but copies with it sell for 20M more.
+		// Aspect of the Void: the Etherwarp parts have no price here, but copies with it sell for 20M more.
 		ItemInfo plain = plain("ASPECT_OF_THE_VOID");
 		ItemInfo warp = ItemInfo.parse(Map.of("id", "ASPECT_OF_THE_VOID", "ethermerge", 1), 1, "Aspect of the Void");
-		List<PriceBook.Sale> history = new java.util.ArrayList<>(sales(plain, 6_000_000, 8, 2));
-		history.addAll(sales(warp, 26_000_000, 8, 2));
+		List<PriceBook.Sale> history = new java.util.ArrayList<>(sales(plain, 6_000_000, 150, 2));
+		history.addAll(sales(warp, 26_000_000, 150, 2));
 		PriceBook b = book(List.of(listing("a", plain, 6_300_000), listing("b", plain, 6_400_000), listing("c", warp, 27_000_000)));
 		// Each kind is priced from its own kind.
-		assertEquals((2 * 26_000_000.0 + 27_000_000) / 3, b.value(warp, null, history, Double.NaN).total(), 1);
-		assertEquals((2 * 6_000_000.0 + 6_300_000) / 3, b.value(plain, null, history, Double.NaN).total(), 1);
+		assertEquals((2 * 26_000_000.0 + 27_000_000 / 6.0) / (2 + 1 / 6.0), b.value(warp, null, history, Double.NaN).total(), 1);
+		assertEquals((2 * 6_000_000.0 + 6_300_000 / 3.0) / (2 + 1 / 3.0), b.value(plain, null, history, Double.NaN).total(), 1);
 		// With no Etherwarp copy listed, a plain listing is corrected by the learned 20M, not by the parts' cost.
 		PriceBook onlyPlain = book(List.of(listing("a", plain, 6_300_000), listing("b", plain, 6_400_000)));
 		PriceBook.Valuation v = onlyPlain.value(warp, null, history, Double.NaN);
-		assertEquals(26_300_000, v.estimate().lbin(), 1);
+		assertEquals(26_300_000, v.estimate().lbin(), 1_000_000);
 		assertTrue(v.estimate().lbinMatch() < 0.5, "a plain copy is a poor match for an Etherwarp one");
 		// A plain listing does not cap the Etherwarp copy: it is not "at least as good".
 		assertTrue(Double.isNaN(v.estimate().cap()));
+		// The breakdown lists what the unpriced upgrade adds.
+		assertTrue(v.lines().stream().anyMatch(l -> l.coins() == 0 && l.worth() > 5_000_000));
 	}
 
 	@Test

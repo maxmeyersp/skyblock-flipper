@@ -119,10 +119,24 @@ final class TooltipValues {
 				if (!Double.isNaN(est.cap()) && est.cap() <= v.total() * 1.0001) {
 					out.add(Component.literal("  Capped: one at least as good is listed at " + Coins.format(est.cap())).withStyle(ChatFormatting.DARK_GRAY));
 				}
-				boolean differs = est.lbinMatch() < 0.995 || (!Double.isNaN(est.sold()) && est.soldMatch() < 0.995);
-				if (differs && !Double.isNaN(est.upgradeRate()) && !v.lines().isEmpty()) {
-					out.add(Component.literal("  Differences priced at " + percent(est.upgradeRate()) + " of upgrade cost,").withStyle(ChatFormatting.DARK_GRAY));
-					out.add(Component.literal("  which is what upgrades fetch on this item").withStyle(ChatFormatting.DARK_GRAY));
+				// What this copy's upgrades are worth on this item, biggest first.
+				if (!v.lines().isEmpty()) {
+					out.add(Component.literal(est.weightSales() > 0
+							? "  Upgrades, cost and worth here (from " + String.format(Locale.US, "%,d", est.weightSales()) + " sales):"
+							: "  Upgrades, cost and worth here (typical for items at this price):").withStyle(ChatFormatting.DARK_GRAY));
+					int shown = 0;
+					for (PriceBook.Line l : v.lines()) {
+						if (shown == 6) {
+							out.add(Component.literal("   + " + (v.lines().size() - shown) + " more").withStyle(ChatFormatting.DARK_GRAY));
+							break;
+						}
+						shown++;
+						String worth = l.coins() > 0
+								? Coins.format(l.coins()) + " -> " + Coins.format(l.worth()) + " (" + percent(l.worth() / l.coins()) + ")"
+								: (l.worth() >= 0 ? "+" : "-") + Coins.format(Math.abs(l.worth()));
+						out.add(Component.literal("   " + l.label() + ": ").withStyle(ChatFormatting.DARK_GRAY)
+								.append(Component.literal(worth).withStyle(ChatFormatting.GRAY)));
+					}
 				}
 			} else {
 				out.add(Component.literal("Hold Shift for the breakdown").withStyle(ChatFormatting.DARK_GRAY, ChatFormatting.ITALIC));
