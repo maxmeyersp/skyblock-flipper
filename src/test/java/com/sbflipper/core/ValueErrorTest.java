@@ -19,8 +19,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 /**
  * Where values miss. Point SBFLIP_VALUETEST at a folder of saved Coflnet "sold" pages (TAG_page.json) and
  * SBFLIP_CACHE at the item data cache. For each item the older three quarters of its sales are known; each
- * newer sale is valued as of the moment it sold (with no listings, so only sold prices and the weights
- * count) and written with its upgrades to SBFLIP_VALUETEST/value-rows.tsv for grouping by item type and
+ * newer sale is valued as of the moment it sold (today's listings of other items price its parts; its
+ * own listings are left out, so only sold prices and the weights count) and written with its upgrades to SBFLIP_VALUETEST/value-rows.tsv for grouping by item type and
  * upgrade.
  */
 class ValueErrorTest {
@@ -33,7 +33,6 @@ class ValueErrorTest {
 		// SBFLIP_NOFILE=1: weights fitted from the known sales only, as for an item the daily file doesn't cover
 		// (fair when comparing parsing changes the file hasn't learned yet).
 		Weights weights = System.getenv("SBFLIP_NOFILE") != null ? Weights.EMPTY : live.weights();
-		PriceBook book = new PriceBook(live.bazaar(), Auctions.EMPTY, live.data(), weights);
 
 		Map<String, List<PriceBook.Sale>> byKey = new TreeMap<>();
 		Map<String, String> uuidOf = new java.util.HashMap<>();
@@ -55,6 +54,10 @@ class ValueErrorTest {
 				List<PriceBook.Sale> sales = new ArrayList<>(e.getValue());
 				if (sales.size() < 40) continue;
 				sales.sort(Comparator.comparingLong(PriceBook.Sale::end));
+				// Today's listings price the parts (dyes, skins, pet items ...), but never this item's own copies.
+				List<Auctions.Listing> others = new ArrayList<>();
+				for (Auctions.Listing l : live.auctions().all()) if (!l.priceKey().equals(e.getKey())) others.add(l);
+				PriceBook book = new PriceBook(live.bazaar(), new Auctions(others), live.data(), weights);
 				int cut = sales.size() * 3 / 4;
 				for (int i = cut; i < sales.size(); i++) {
 					PriceBook.Sale s = sales.get(i);
