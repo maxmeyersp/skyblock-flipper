@@ -69,7 +69,7 @@ class FlipBacktestTest {
 		Tally beforeBlind = new Tally("old, no sales"), afterBlind = new Tally("new, no sales");
 		try (BufferedWriter w = Files.newBufferedWriter(out)) {
 			w.write("key\tprice\tvalue\tlbin\tlbin_listed\tlbin_match\tlbin_count\tsold\tsold_count\tsold_match\tsold_total\tcap\tcomparables"
-					+ "\tper_month\tresale\tchecked\texp_profit\tdays\tresold\tlater\told_alert\tnew_alert\tlisted_s\tresale_listed_s\tvalue_nosales\n");
+					+ "\tper_month\tresale\tchecked\texp_profit\tdays\tresold\tlater\told_alert\tnew_alert\tlisted_s\tresale_listed_s\tvalue_nosales\tsold_low\tsold_high\tsold_per_day\tanchor\tanchor_nosales\n");
 			for (Map.Entry<String, List<Sold>> e : byKey.entrySet()) {
 				List<Sold> all = e.getValue();
 				if (all.size() < 40) continue;
@@ -90,9 +90,9 @@ class FlipBacktestTest {
 						if (s != c && s.end() > c.end() && s.end() <= c.end() + 3 * DAY) later.add(s.sale());
 					}
 					if (history.size() < 10) continue;
-					PriceBook book = new PriceBook(live.bazaar(), new Auctions(listed), live.data());
+					PriceBook book = new PriceBook(live.bazaar(), new Auctions(listed), live.data(), live.weights());
 					Auctions.Listing cand = listing(c);
-					FlipFinder.Flip f = FlipFinder.candidate(cand, book, loose, history);
+					FlipFinder.Flip f = FlipFinder.candidate(cand, book, loose, history, t);
 					if (f == null) continue;
 					// Only rows the flipper might care about: priced below its value, or really resold.
 					Sold resold = null;
@@ -104,27 +104,28 @@ class FlipBacktestTest {
 					}
 					if (f.value() < c.price() * 1.02 && resold == null) continue;
 					PriceBook future = new PriceBook(live.bazaar(), Auctions.EMPTY, live.data());
-					PriceBook.Valuation fv = later.size() >= 3 ? future.value(c.sale().info(), c.uuid(), later, Double.NaN) : null;
+					PriceBook.Valuation fv = later.size() >= 3 ? future.value(c.sale().info(), c.uuid(), later, Double.NaN, c.end() + 3 * DAY) : null;
 					double laterValue = fv == null || fv.estimate() == null ? Double.NaN : fv.estimate().sold();
 					PriceBook.Estimate est = f.valuation().estimate();
 					// What the live flipper knows when the sales lookup is too slow: listings only.
-					PriceBook.Valuation ns = new PriceBook(live.bazaar(), new Auctions(listed), live.data()).value(c.sale().info(), c.uuid(), null, Double.NaN);
+					PriceBook.Valuation ns = new PriceBook(live.bazaar(), new Auctions(listed), live.data(), live.weights()).value(c.sale().info(), c.uuid(), null, Double.NaN, t);
 					double noSales = ns == null || !ns.source().equals("AH") ? Double.NaN : ns.total();
 					boolean oldAlert = oldRule(f, strict);
-					boolean newAlert = FlipFinder.evaluateWith(cand, book, strict, history) != null;
+					boolean newAlert = FlipFinder.evaluateWith(cand, book, strict, history, t) != null;
 					double resale = resold == null ? Double.NaN : resold.price();
 					before.add(oldAlert, c.price(), resale, laterValue);
 					after.add(newAlert, c.price(), resale, laterValue);
 					// When the sales lookup is too slow the live flipper judges on listings alone.
-					FlipFinder.Flip blind = FlipFinder.candidate(cand, book, strict, null);
+					FlipFinder.Flip blind = FlipFinder.candidate(cand, book, strict, null, t);
 					beforeBlind.add(blind != null && oldRule(blind, strict), c.price(), resale, laterValue);
-					afterBlind.add(FlipFinder.evaluateWith(cand, book, strict, null) != null, c.price(), resale, laterValue);
+					afterBlind.add(FlipFinder.evaluateWith(cand, book, strict, null, t) != null, c.price(), resale, laterValue);
 					w.write(String.join("\t", e.getKey(), num(c.price()), num(f.value()), num(est.lbin()), num(est.lbinListed()), num(est.lbinMatch()),
 							String.valueOf(est.lbinCount()), num(est.sold()), String.valueOf(est.soldCount()), num(est.soldMatch()), String.valueOf(est.soldTotal()),
 							num(est.cap()), String.valueOf(f.valuation().comparables()), num(SalesHistory.soldPerMonth(history, t)),
 							num(f.resale()), f.checked() ? "1" : "0", num(f.profit()), "", num(resale), num(laterValue),
 							oldAlert ? "1" : "0", newAlert ? "1" : "0", String.valueOf((c.end() - c.start()) / 1000),
-							resold == null ? "" : String.valueOf((resold.end() - resold.start()) / 1000), num(noSales)) + "\n");
+							resold == null ? "" : String.valueOf((resold.end() - resold.start()) / 1000), num(noSales), num(est.soldLow()), num(est.soldHigh()), num(est.soldPerDay()), num(est.anchor()),
+							num(ns == null || ns.estimate() == null ? Double.NaN : ns.estimate().anchor())) + "\n");
 					n++;
 				}
 				System.out.printf("FLIPTEST %-32s sales %4d candidates %4d%n", e.getKey(), all.size(), n);

@@ -205,7 +205,7 @@ class CoreTest {
 		// No sales known: the cautious resale price, well under the full value.
 		assertFalse(flips.get(0).checked());
 		double resale = FlipFinder.resale(700_000_000, 600_000_000, false);
-		assertTrue(resale > 600_000_000 && resale < 680_000_000, "resale " + resale);
+		assertTrue(resale > 640_000_000 && resale < 695_000_000, "resale " + resale);
 		assertEquals(resale, flips.get(0).resale(), 0.001);
 		assertEquals(Fees.netFromBin(resale) - 600_000_000, flips.get(0).profit(), 0.001);
 
@@ -227,6 +227,23 @@ class CoreTest {
 		assertTrue(FlipFinder.resale(145, 100, false) < FlipFinder.resale(145, 100, true));
 		// Not below the price: never a gain.
 		assertEquals(90, FlipFinder.resale(90, 100, true), 0.001);
+	}
+
+	@Test
+	void flipRiskComparesGapWithSoldSpread() {
+		// Similar copies sold between 90 and 110 (middle half), value 100.
+		PriceBook.Estimate e = new PriceBook.Estimate(100, 100, 1, 3, 100, 5, 1, 50, Double.NaN, Double.NaN, 0, 90, 110, 2, 100);
+		PriceBook.Valuation v = new PriceBook.Valuation(100, "AH", 95, Double.NaN, 5, List.of(), e);
+		assertEquals(FlipFinder.Risk.LOW, FlipFinder.risk(v, 78));
+		assertEquals(FlipFinder.Risk.MEDIUM, FlipFinder.risk(v, 85));
+		assertEquals(FlipFinder.Risk.HIGH, FlipFinder.risk(v, 95));
+		PriceBook.Estimate unloaded = new PriceBook.Estimate(100, 100, 1, 3, Double.NaN, 0, 0, -1, Double.NaN, Double.NaN, 0,
+				Double.NaN, Double.NaN, Double.NaN, 100);
+		assertEquals(FlipFinder.Risk.UNKNOWN, FlipFinder.risk(new PriceBook.Valuation(100, "AH", 95, Double.NaN, 5, List.of(), unloaded), 50));
+		// Safe-only filters keep the low-risk one only.
+		FlipFinder.Filters safe = new FlipFinder.Filters(1, Double.MAX_VALUE, 0, 0, 3, true);
+		assertNotNull(FlipFinder.check(null, v, 78, safe));
+		assertNull(FlipFinder.check(null, v, 85, safe));
 	}
 
 	@Test

@@ -69,7 +69,7 @@ To turn the chat notice off, set `"checkForUpdates": false` in `config/sbflipper
 | `/sbflip minpercent 20` | Smallest flip profit as a percentage of the price. |
 | `/sbflip minsold 30` | Live alerts only for items that sold at least this many times in 30 days. `0` means any. |
 | The **H** key | Open the newest live flip (same as clicking its alert). Change it under Key Binds. |
-| `/sbflip toggle values` / `calculator` / `sound` / `sold` / `change` / `highlights` | Turn a feature on or off. |
+| `/sbflip toggle values` / `calculator` / `sound` / `sold` / `change` / `highlights` / `safe` | Turn a feature on or off (`safe`: safe flips only). |
 | `/sbflip settings` | Show your current settings. |
 | `/calc 5m*3` | Calculator in chat. |
 | `/sbflip refresh` | Throw away cached prices and recipes. |
@@ -212,14 +212,18 @@ relisting (1%/2%/2.5% listing fee and the 1% claim tax above 1M), minus the pric
 with itself, and at least 5 other copies must be listed (`flipMinListings` in the config file). The value is the
 same estimate as in item descriptions.
 
-The likely resale price is not the full value. Replayed on a week of real sales (about 1,100 alerts, 600 of them
-items that were really bought and resold), flips resold for about the full value when the gap was small, but for
-only about 80% of the gap at a 45% gap and two thirds of it when the item looked half price or cheaper. So the
-resale price is the price plus that share of the gap. When the item's sales haven't loaded yet and the value
-comes from listings alone, twice as many of those flips lost money and they resold for about half the gap, so
-the resale price is more cautious then and the alert says so. With this, the share of listings-only alerts that
-lost money fell from 15% to 11%; for alerts checked against sales it stays about 8%. The auction page
-highlights use the same rule.
+The likely resale price is not the full value. Replayed on a week of real sales (about 1,000 alerts, nearly 600
+of them items that were really bought and resold), flips resold for about the full value when the gap was small,
+but for only about 80% of the gap at a 45% gap and two thirds of it when the item looked half price or cheaper.
+So the resale price is the price plus that share of the gap. When the item's sales haven't loaded yet and the
+value comes from listings alone, the share is a little smaller and the alert says the value isn't checked yet.
+The auction page highlights and the "Flip:" line in item descriptions use the same rule.
+
+Each alert also shows a **risk**: low when the item is cheaper than its value by at least the spread of what
+similar copies sold for (the middle half of their prices), medium at half that, high below it. In the backtest
+3% of low-risk flips lost money, 11% of medium and 19% of high. **Safe flips only** in the menu (or
+`/sbflip toggle safe`) alerts for and highlights low-risk flips only: about two thirds as many alerts and
+a third as many losers, for about 80% of the profit.
 
 ### Live flipper speed
 

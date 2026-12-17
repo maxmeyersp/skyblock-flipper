@@ -9,10 +9,10 @@ import net.minecraft.client.gui.screens.Screen;
 /** The $$$ section: the live flipper with its filters, and what is shown on items. */
 final class MoneyScreen extends PanelScreen {
 	private static final int[] SOLD_STEPS = {0, 1, 2, 3, 5, 10, 20, 30, 50, 100, 200, 300, 500, 1000};
-	private static final int CARD_H = 166;
+	private static final int CARD_H = 184;
 
 	MoneyScreen(SbFlipperClient mod, Settings settings, Screen parent) {
-		super(mod, settings, parent, "$$$", 226);
+		super(mod, settings, parent, "$$$", 244);
 	}
 
 	@Override
@@ -24,6 +24,9 @@ final class MoneyScreen extends PanelScreen {
 						+ "Click the alert or press the 'open newest flip' key to open the auction.");
 		y = toggle(x, y, w, "Alert sound", () -> settings.liveSound, v -> settings.liveSound = v,
 				"Plays a sound with each live flip alert.");
+		y = toggle(x, y, w, "Safe flips only", () -> settings.flipSafeOnly, v -> settings.flipSafeOnly = v,
+				"Only alert for and highlight low-risk flips: priced below the value by at least how much the sold "
+						+ "prices of similar copies spread. Fewer alerts, about a third as many losers.");
 		y = coins(x, y, w, "Min profit", "any", settings.flipMinProfit, v -> settings.flipMinProfit = v,
 				"Smallest profit in coins, after auction house fees.");
 		y = slider(x, y, w, "Min profit %", Math.max(0, Math.min(1, settings.flipMinPercent / 100.0)),

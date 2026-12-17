@@ -2,6 +2,7 @@ package com.sbflipper.client;
 
 import com.sbflipper.core.Coins;
 import com.sbflipper.core.Fees;
+import com.sbflipper.core.FlipFinder;
 import com.sbflipper.core.ItemInfo;
 import com.sbflipper.core.PriceBook;
 import com.sbflipper.core.SalesHistory;
@@ -86,7 +87,8 @@ final class TooltipValues {
 					.append(Component.literal(Coins.format(v.bazaarBuy())).withStyle(ChatFormatting.YELLOW)));
 		}
 		if (v.source().equals("AH") && !Double.isNaN(listedPrice) && listedPrice > 0) {
-			double profit = Fees.netFromBin(v.total()) - listedPrice;
+			// Same as the flipper: what it would realistically resell for, after fees.
+			double profit = Fees.netFromBin(FlipFinder.resale(v.total(), listedPrice, FlipFinder.isChecked(v))) - listedPrice;
 			if (profit > 0) {
 				out.add(Component.literal("Flip: ").withStyle(ChatFormatting.GRAY)
 						.append(Component.literal("+" + Coins.format(profit) + " (" + Math.round(profit / listedPrice * 100) + "%)")

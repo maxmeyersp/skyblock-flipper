@@ -238,7 +238,8 @@ public class SbFlipperClient implements ClientModInitializer {
 						.then(literal("sound").executes(c -> toggle("sound")))
 						.then(literal("sold").executes(c -> toggle("sold")))
 						.then(literal("change").executes(c -> toggle("change")))
-						.then(literal("highlights").executes(c -> toggle("highlights"))))
+						.then(literal("highlights").executes(c -> toggle("highlights")))
+						.then(literal("safe").executes(c -> toggle("safe"))))
 				.then(literal("settings").executes(c -> showSettings()))
 				.then(literal("update").executes(c -> {
 					installUpdate();
@@ -296,7 +297,7 @@ public class SbFlipperClient implements ClientModInitializer {
 		say(line("/sbflip minvalue <coins>", "smallest item value for flips, e.g. 1m"));
 		say(line("/sbflip minpercent <n>", "smallest flip profit in percent, e.g. 20"));
 		say(line("/sbflip minsold <n>", "live alerts only for items sold at least n times in 30 days"));
-		say(line("/sbflip toggle values|calculator|sound|sold|change|highlights", "turn a feature on or off"));
+		say(line("/sbflip toggle values|calculator|sound|sold|change|highlights|safe", "turn a feature on or off"));
 		say(line("/sbflip fps on|off", "FPS boost: fastest video settings, off puts yours back"));
 		say(line("/sbflip settings", "show your current settings"));
 		say(line("/calc <sum>", "calculator, e.g. /calc 5m*3 (also a box on inventory screens)"));
@@ -404,6 +405,15 @@ public class SbFlipperClient implements ClientModInitializer {
 		say(prefix().append(Chat.text("No new flip to open.", ChatFormatting.GRAY)));
 	}
 
+	static MutableComponent riskLine(FlipFinder.Risk risk) {
+		return switch (risk) {
+			case LOW -> Chat.text("\nRisk: low (cheaper than similar copies usually sell for)", ChatFormatting.GREEN);
+			case MEDIUM -> Chat.text("\nRisk: medium (similar copies sell over a wide range)", ChatFormatting.YELLOW);
+			case HIGH -> Chat.text("\nRisk: high (within the usual range of sold prices)", ChatFormatting.RED);
+			case UNKNOWN -> Chat.text("\nRisk: unknown (no similar sales to compare)", ChatFormatting.DARK_GRAY);
+		};
+	}
+
 	private static MutableComponent flipRow(MutableComponent start, FlipFinder.Flip f) {
 		PriceBook.Valuation v = f.valuation();
 		PriceBook.Estimate est = v.estimate();
@@ -433,6 +443,7 @@ public class SbFlipperClient implements ClientModInitializer {
 			hover.append(Chat.text("\n  Items this cheap usually resell a bit under their value", ChatFormatting.DARK_GRAY));
 		}
 		hover.append(Chat.text("\nProfit after AH fees: " + Coins.format(f.profit()) + " (" + percent(f.margin()) + ")", ChatFormatting.GREEN));
+		hover.append(riskLine(f.risk()));
 		if (suspicious) {
 			hover.append(Chat.text("\nUnusually cheap. Check it isn't a different or damaged item.", ChatFormatting.RED));
 		}
@@ -494,6 +505,7 @@ public class SbFlipperClient implements ClientModInitializer {
 			case "sold" -> now = settings.showSold = !settings.showSold;
 			case "change" -> now = settings.showVolatility = !settings.showVolatility;
 			case "highlights" -> now = settings.scanAuctions = !settings.scanAuctions;
+			case "safe" -> now = settings.flipSafeOnly = !settings.flipSafeOnly;
 			default -> now = settings.liveSound = !settings.liveSound;
 		}
 		settings.save();
@@ -507,7 +519,8 @@ public class SbFlipperClient implements ClientModInitializer {
 						+ ", min profit " + Coins.format(settings.flipMinProfit)
 						+ ", min value " + Coins.format(settings.flipMinValue)
 						+ ", min percent " + trimNumber(settings.flipMinPercent) + "%"
-						+ ", min sold " + (settings.flipMinSold <= 0 ? "any" : settings.flipMinSold + " per 30 days"), ChatFormatting.GRAY)));
+						+ ", min sold " + (settings.flipMinSold <= 0 ? "any" : settings.flipMinSold + " per 30 days")
+						+ ", safe flips only " + onOff(settings.flipSafeOnly), ChatFormatting.GRAY)));
 		say(Chat.text(" Live alerts " + onOff(settings.liveFlips) + ", sound " + onOff(settings.liveSound)
 				+ ", item values " + onOff(settings.showValues) + ", sold " + onOff(settings.showSold)
 				+ ", price change " + onOff(settings.showVolatility) + ", AH highlights " + onOff(settings.scanAuctions)

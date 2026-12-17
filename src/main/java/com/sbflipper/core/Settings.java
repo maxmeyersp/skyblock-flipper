@@ -23,6 +23,8 @@ public final class Settings {
 	public int flipMinListings = 5;
 	/** Live alerts only for items that sold at least this many times in the last 30 days (0 = any). */
 	public int flipMinSold = 0;
+	/** Only low-risk flips: priced below the value by at least the spread of similar sold prices. */
+	public boolean flipSafeOnly = false;
 	/** Smallest profit worth showing for a craft. */
 	public double craftMinProfit = 10_000;
 	/** How many lines each command prints. */
@@ -75,7 +77,7 @@ public final class Settings {
 
 	public FlipFinder.Filters flipFilters() {
 		return new FlipFinder.Filters(flipMinProfit, flipBudget <= 0 ? Double.MAX_VALUE : flipBudget,
-				flipMinValue, flipMinPercent / 100.0, Math.max(1, flipMinListings));
+				flipMinValue, flipMinPercent / 100.0, Math.max(1, flipMinListings), flipSafeOnly);
 	}
 
 	public CraftFinder.Filters craftFilters() {
