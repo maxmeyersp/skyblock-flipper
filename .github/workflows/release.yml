@@ -34,5 +34,6 @@ jobs:
           # Notes: the CHANGELOG.md section for this version.
           awk -v v="$VERSION" '$0=="## "v {f=1; next} /^## / {f=0} f' CHANGELOG.md > notes.md
           [ -s notes.md ] || git log -1 --format=%B > notes.md
-          gh release create "$TAG" "build/libs/skyblock-flipper-$VERSION.jar" \
+          python3 tools/make_mrpack.py "build/libs/skyblock-flipper-$VERSION.jar" "$VERSION" skyblock-flipper.mrpack
+          gh release create "$TAG" "build/libs/skyblock-flipper-$VERSION.jar" skyblock-flipper.mrpack \
             --title "SkyBlock Flipper $VERSION" --notes-file notes.md --target "$GITHUB_SHA"

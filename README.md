@@ -18,12 +18,14 @@ the safe side.
 
 ## Install it in Lunar Client
 
-1. Download the newest `skyblock-flipper-<version>.jar` from the
-   [Releases page](https://github.com/maxmeyersp/skyblock-flipper/releases/latest).
-2. Open the Lunar Client launcher. Pick version **26.2** (version selector on the left).
-3. Open the **Mods** tab of that version's settings and drag the `.jar` file into the window.
-   Lunar already includes Fabric API, so you don't need to add it.
-4. Launch, join Hypixel, and type `/sbflip`.
+1. In the Lunar launcher, open the modpack import screen (**Import from Filesystem**).
+2. Paste this link into the box at the bottom and press **Import**:
+   `https://github.com/maxmeyersp/skyblock-flipper/releases/latest/download/skyblock-flipper.mrpack`
+   (or download that file and use **Open File**).
+3. Launch the new **SkyBlock Flipper** profile, join Hypixel, and type `/sbflip`.
+
+The pack is Fabric 26.2 with this mod and Fabric API. In other launchers, put the `.jar` from the
+[Releases page](https://github.com/maxmeyersp/skyblock-flipper/releases/latest) in your Fabric 26.2 mods folder.
 
 ## Updates
 
